@@ -18,11 +18,12 @@ import (
 //go:embed templates/*.html static/*
 var assets embed.FS
 
-// Server 持有配置、模板与隐私登录会话。
+// Server 持有配置、模板、隐私登录会话与转码任务表。
 type Server struct {
 	cfg      *config.Config
 	tpl      *template.Template
 	sessions *sessions
+	tc       *transcoder
 	home     *site
 	privacy  *site
 }
@@ -33,10 +34,16 @@ func New(cfg *config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("解析模板失败: %w", err)
 	}
-	s := &Server{cfg: cfg, tpl: tpl, sessions: newSessions()}
+	s := &Server{cfg: cfg, tpl: tpl, sessions: newSessions(), tc: newTranscoder(cfg)}
+	s.tc.sweep() // 上次留下的半成品不能当成品用
 	s.home = newSite(s, cfg.HomeDir, false)
 	s.privacy = newSite(s, cfg.PrivacyDir, true)
 	return s, nil
+}
+
+// Close 收掉还在跑的 ffmpeg:退出时不该留下孤儿进程继续吃 CPU。
+func (s *Server) Close() {
+	s.tc.shutdown()
 }
 
 // Handler 组装路由:主站挂在 /,隐私镜像站挂在 /privacy(需密码)。

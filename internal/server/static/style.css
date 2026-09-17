@@ -332,6 +332,26 @@ main {
   white-space: nowrap;
 }
 
+/* 转码进度 / 失败原因:空的时候不占地方 */
+.pstat {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pstat:empty {
+  display: none;
+}
+
+.pstat.bad {
+  color: var(--danger);
+}
+
 .popen {
   flex: none;
   padding: 4px 12px;

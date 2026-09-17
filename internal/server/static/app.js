@@ -48,6 +48,95 @@
 
   /* ---------- 2) 播放器面板 ---------- */
 
+  // 浏览器播不了的视频(rmvb / mkv / avi …)由服务端现转 HLS:进页面先问一次
+  // /api/transcode 拿权威的扩展名表,问不到就按这份兜底表判断。
+  var tcExts = { rmvb: 1, mkv: 1, avi: 1, flv: 1, wmv: 1, ts: 1, mpeg: 1, mpg: 1, '3gp': 1, f4v: 1, kux: 1, qmv: 1 };
+  var hls = null;     // 当前挂着的 hls.js 实例(原生支持 HLS 的浏览器用不到)
+  var hlsRetry = 0;   // 转码产物边写边播,偶发取流失败先重试几次
+  var tcToken = 0;    // 换文件就 +1,旧的轮询看到号码变了就自己退出
+
+  function siteBase() {
+    return doc.body ? (doc.body.getAttribute('data-base') || '') : '';
+  }
+
+  // /media/<模块>/<相对路径> → {kind, rel};不是媒体直链就返回 null
+  function mediaInfo(url) {
+    var m = /\/media\/([^\/]+)\/(.+)$/.exec(url || '');
+    if (!m) return null;
+    var rel = m[2];
+    try { rel = decodeURIComponent(rel); } catch (e) { /* 解不开就用原串 */ }
+    return { kind: m[1], rel: rel };
+  }
+
+  function isTcExt(name) {
+    var ext = (name.split('.').pop() || '').toLowerCase();
+    return !!tcExts[ext];
+  }
+
+  // 播放器右侧的状态文字(转码进度 / 失败原因);页面上没有这个元素时静默跳过
+  function status(text, bad) {
+    var el = $('#pstat');
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('bad', !!bad);
+  }
+
+  function destroyHls() {
+    if (!hls) return;
+    try { hls.destroy(); } catch (e) { /* 忽略 */ }
+    hls = null;
+  }
+
+  // 用 HLS 播放:优先 hls.js(它把分片喂给 MSE);只有在没有 hls.js 时才把播放列表
+  // 直接交给浏览器 —— Chromium 的 canPlayType('application/vnd.apple.mpegurl') 会回 "maybe",
+  // 但 <video> 直接吃 m3u8 是解不开的,真能原生播 HLS 的只有 Safari / iOS。
+  function playHls(media, url) {
+    destroyHls();
+    hlsRetry = 0;
+    if (!media) return false;
+    if (window.Hls && window.Hls.isSupported()) {
+      hls = new window.Hls({ enableWorker: true });
+      hls.loadSource(url);
+      hls.attachMedia(media);
+      hls.on(window.Hls.Events.ERROR, function (_, data) {
+        if (!data || !data.fatal) return;
+        // 转码产物是边写边播的,偶发的网络/解码失败先重试,别直接判死
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && hlsRetry < 3) {
+          hlsRetry++;
+          status('取流出错,重试中(' + hlsRetry + '/3)…', true);
+          hls.startLoad();
+        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && hlsRetry < 3) {
+          hlsRetry++;
+          status('解码出错,尝试恢复…', true);
+          hls.recoverMediaError();
+        } else {
+          status('播放失败:' + (data.details || data.type), true);
+          destroyHls();
+        }
+      });
+      return true;
+    }
+    if (media.canPlayType && media.canPlayType('application/vnd.apple.mpegurl')) {
+      media.setAttribute('src', url);
+      media.load();
+      return true;
+    }
+    return false;
+  }
+
+  // 问一次服务端哪些扩展名要转码(它按 video 模块的扩展名算);失败就保持兜底表。
+  function initTranscode() {
+    fetch(siteBase() + '/api/transcode', { headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.enabled || !d.exts || !d.exts.length) return;
+        var set = {};
+        for (var i = 0; i < d.exts.length; i++) set[d.exts[i]] = 1;
+        tcExts = set;
+      })
+      .catch(function () { /* 拿不到就按兜底表判断 */ });
+  }
+
   function initPlayer() {
     var panel = $('#player');
     if (!panel) return;
@@ -56,6 +145,8 @@
     var titleEl = $('#ptitle');
     var openEl = $('#popen');
     var listEl = $('#list');
+
+    initTranscode();
 
     function rows() { return listEl ? $$('.row', listEl) : []; }
 
@@ -67,8 +158,16 @@
       } catch (e) { /* 同上,忽略 */ }
     }
 
+    function mark(row) {
+      var all = rows();
+      for (var i = 0; i < all.length; i++) all[i].classList.remove('playing');
+      if (row) row.classList.add('playing');
+    }
+
+    // 直连播放:浏览器原生支持的格式走这条
     function show(src, title, row) {
       if (!src) return;
+      destroyHls();
       panel.hidden = false;
       panel.setAttribute('data-src', src);
       panel.setAttribute('data-title', title);
@@ -76,11 +175,71 @@
       if (titleEl) titleEl.textContent = title;
       if (openEl) openEl.setAttribute('href', src);
 
-      var all = rows();
-      for (var i = 0; i < all.length; i++) all[i].classList.remove('playing');
-      if (row) row.classList.add('playing');
-
+      mark(row);
+      status('');
       autoplay();
+    }
+
+    // 记住在播的是哪个文件:面板与"新窗口打开"都留原文件直链,刷新/分享照旧。
+    function prepare(url, title, row) {
+      panel.hidden = false;
+      panel.setAttribute('data-src', url);
+      panel.setAttribute('data-title', title);
+      if (titleEl) titleEl.textContent = title;
+      if (openEl) openEl.setAttribute('href', url);
+      mark(row);
+    }
+
+    // 播放一个文件:能直连的直连;要转码的先轮询接口,转到第一个分片就开播,之后边转边放。
+    function play(url, title, row) {
+      var info = mediaInfo(url);
+      var token = ++tcToken;
+      if (!info || !isTcExt(info.rel)) { show(url, title, row); return; }
+
+      prepare(url, title, row);
+      status('转码中…');
+
+      var api = siteBase() + '/api/transcode?kind=' + encodeURIComponent(info.kind) +
+        '&rel=' + encodeURIComponent(info.rel);
+      var deadline = Date.now() + 60 * 60 * 1000;
+      var playing = false;
+
+      function begin(hlsUrl) {
+        playing = true;
+        if (!playHls(media, hlsUrl)) status('这台浏览器不支持 HLS 播放', true);
+        else autoplay();
+      }
+
+      function poll() {
+        if (token !== tcToken) return;
+        fetch(api, { headers: { 'Accept': 'application/json' } })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) {
+            if (token !== tcToken) return;
+            // 服务端说这个格式不用转码(比如配置改过),退回直连
+            if (!d) { show(url, title, row); return; }
+            if (d.state === 'disabled' || d.state === 'error' || d.state === 'busy') {
+              status(d.error || '转码不可用', true);
+              return;
+            }
+            if (d.state === 'ready') {
+              if (!playing) begin(d.url);
+              status('');
+              return;
+            }
+            if (!playing && d.segments > 0) begin(d.url);
+            if (playing) status('转码中… 可以拖动进度');
+            else if (d.percent != null) status('转码中… ' + d.percent + '%');
+            else status('转码中…');
+            if (Date.now() > deadline) { status('转码等太久了,稍后再试', true); return; }
+            window.setTimeout(poll, 1200);
+          })
+          .catch(function (e) {
+            if (token === tcToken) status('转码请求失败:' + e.message, true);
+          });
+      }
+
+      poll();
     }
 
     function remember(name) {
@@ -101,7 +260,7 @@
 
         e.preventDefault();
         var name = row.getAttribute('data-name') || '';
-        show(row.getAttribute('data-url') || '', name, row);
+        play(row.getAttribute('data-url') || '', name, row);
         remember(name);
       });
     }
@@ -121,7 +280,7 @@
       var tail = initialSrc.split('?')[0].split('/').pop();
       try { initialTitle = decodeURIComponent(tail); } catch (e) { initialTitle = tail; }
     }
-    show(initialSrc, initialTitle, match);
+    play(initialSrc, initialTitle, match);
   }
 
   /* ---------- 3) 图片灯箱 ---------- */

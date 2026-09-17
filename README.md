@@ -5,7 +5,7 @@
 
 Go 标准库实现,单文件可执行,零外部运行依赖(只有 `golang.org/x/text` 用于 GBK 文本解码)。
 
-尚未实现的部分(按需转码、电子表格解析等)见 [TODO.md](TODO.md)。
+尚未实现的部分(电子表格与更多电子书格式、长页面悬浮跳转等)见 [TODO.md](TODO.md)。
 
 ## 资源目录
 
@@ -35,19 +35,21 @@ go build -o light-web.exe .
 ./light-web.exe -config D:/x.json  # 换配置文件
 ```
 
-`config.json` 不存在时会自动生成一份默认配置;启动时自动建好两个资源根及各自的模块子目录。
+`config.json` 是**本机配置,不入库**;首次运行(或手工删掉后)会照同目录下的模板
+`config0.json` 复制一份,模板不在时用内置默认值落盘。启动时自动建好两个资源根及各自的模块子目录。
 
 ## 配置
 
 | 字段 | 说明 |
 | --- | --- |
 | `host` / `port` | 监听地址,默认 `0.0.0.0:8080` |
-| `privacy_pass` | 隐私站点密码(默认 `1414`,**请改**) |
+| `privacy_pass` | 隐私站点密码(模板里默认 `1414`,**请改**) |
 | `session_ttl` | 隐私登录有效期(秒),默认 12 小时;会话存在内存里,重启需重新登录 |
 | `scan_cache_ttl` | 目录扫描结果缓存(秒),默认 30;上传/重命名/移动会立即刷新缓存 |
 | `disable_write` | 置 `true` 关掉上传 / 重命名 / 移动(接口 403,页面上不再出现表单),默认开放 |
 | `home_root` / `privacy_root` | 两个资源根,相对路径相对 `config.json` 所在目录解析 |
 | `modules[]` | 模块定义:`kind`(URL 段)、`dir`(资源根下的子目录)、`label`(显示名)、`desc`(主页说明)、`exts`(收录的扩展名) |
+| `transcode` | 视频按需转码(见下节):`enabled`、`ffmpeg`、`cache`、`hls_time`、`max_jobs`、`args` |
 
 `modules` 留空则用内置默认六模块;只写部分字段的模块,其余按 `kind` 从默认值补齐。
 
@@ -63,6 +65,9 @@ go build -o light-web.exe .
 | `POST /<kind>/rename` | 重命名(`rel` 原路径 + `name` 新文件名) |
 | `POST /<kind>/move` | 移动到本模块子文件夹(`rel` 原路径 + `dir` 目标文件夹,留空=模块根目录) |
 | `/media/<模块目录>/<相对路径>` | 原始文件,支持 Range 断点与大文件拖动 |
+| `/api/transcode` | 转码能力说明(`enabled` / `exts` / `ffmpeg` / `max_jobs`) |
+| `/api/transcode?kind=video&rel=<路径>` | 启动或查询该文件的转码任务,回报 `state` / `segments` / `percent` / `url` |
+| `/tc/<key>/index.m3u8`、`/tc/<key>/segNNNNN.ts` | 转码产物(HLS 播放列表与分片);隐私站是 `/privacy/tc/...`,同样要密码 |
 | `/privacy`、`/privacy/<kind>`、`/privacy/media/...` | 隐私镜像站,除资源根外与主站完全一致 |
 | `/privacy/login`、`/privacy/logout` | 密码登录 / 退出 |
 
@@ -83,8 +88,8 @@ go build -o light-web.exe .
 
 ## 各模块的行为
 
-- **视频 / 音频** — 列表点击即载入页首播放器;`mp4/webm/mkv` 等浏览器原生格式直接播,`rmvb/kux` 这类
-  浏览器不支持的格式请下载后本地播放(服务端不做转码)。
+- **视频 / 音频** — 列表点击即载入页首播放器;`mp4/webm/mov` 等浏览器原生格式直接起流,
+  `rmvb / mkv / avi / flv / wmv / ts …` 由服务端现转 HLS 后播放(见下节),边转边放。
 - **图片** — 图墙 + 灯箱,方向键翻页、`Esc` 关闭。
 - **图书** — `pdf` 在站内用内嵌阅读器直接看(不再触发下载),`doc` 借本机 Word 转成文本后按章节读,
   `epub / txt / docx / csv` 在站内转文本阅读(`csv` 出表格);`mobi / azw3 / chm / xls` 等仍是下载。
@@ -95,6 +100,32 @@ go build -o light-web.exe .
 `doc` 的转换走本机 Word(`New-Object -ComObject Word.Application`,只读打开后另存为文本),
 需要机器上装了 Office;转换结果按「路径 + 大小 + 修改时间」在内存里缓存,翻章不会反复启动 Word。
 没装 Word 的机器(以及非 Windows)会给出提示,页面照常可用,仍可下载原文件。
+
+## 按需转码(浏览器播不了的视频)
+
+`rmvb / mkv / avi / kux / flv / wmv / ts` 这类格式浏览器解不了,服务端用 `ffmpeg` 现转 HLS:
+点开列表里的文件后页面轮询 `/api/transcode`,转出第一个分片就开始播,后面边转边放,播放器右侧显示
+进度;转完的产物留在磁盘上,再点开同一个文件直接播,不会再启动 ffmpeg。
+
+- **产物缓存**:主站 `tc/<key>/`,隐私站 `tc-privacy/<key>/`(相对 `config.json`)。
+  `key` 由「站点 + 模块 + 相对路径 + 文件大小 + 修改时间」算出,文件一改自然重转;
+  没有 `#EXT-X-ENDLIST` 的产物视为半成品,下次启动时清掉。
+- **并发**:`transcode.max_jobs`(默认 2),超出的请求回报 `busy`;服务退出时会收掉还在跑的 ffmpeg。
+- **没装 ffmpeg 不静默失败**:接口与播放器都会给出明确提示,原文件照旧可下载。
+- **隐私站的产物**挂在 `/privacy/tc/...` 之下,未登录一律 403,与隐私站的其它内容一视同仁。
+- **缓存不会自动清理**(转一部 1.8GB 的电影可能落几百 MB),不需要时直接删掉 `tc/` 与 `tc-privacy/`。
+- 前端用 `static/hls.min.js`(hls.js)播 HLS;Safari / iOS 这类原生支持 HLS 的浏览器不经 hls.js。
+
+转码参数在 `config.json` 的 `transcode` 段:
+
+| 字段 | 说明 |
+| --- | --- |
+| `enabled` | 置 `false` 关掉转码,页面退回"下载后本地看" |
+| `ffmpeg` | ffmpeg 可执行文件:绝对路径或 PATH 里的名字;都找不到时再试配置目录及其上一级的 `bin/`(Windows 补 `.exe`) |
+| `cache` | 产物缓存目录,相对 `config.json` 解析;隐私站另用 `<cache>-privacy` |
+| `hls_time` | 分片时长(秒),默认 6;实际切点还受关键帧间隔限制,想切得更碎就在 `args` 里加 `-g` |
+| `max_jobs` | 同时转码数上限,默认 2 |
+| `args` | ffmpeg 输出参数,默认 `libx264 -preset veryfast -crf 23 -pix_fmt yuv420p` + `aac 128k` |
 
 ## 安全
 
@@ -116,4 +147,5 @@ go test ./internal/...
 覆盖:配置默认值与校验、目录扫描/缓存/路径安全、txt-docx-epub-csv 解析与分章、
 `doc` 的 Word 转换与缓存、页面路由、Range 直链、越界拦截、隐私站整站鉴权与退出失效、
 上传(含越界/扩展名/重名/隐藏目录等拒绝路径)、重命名与移动、`disable_write` 关断、
-隐私站写操作鉴权、pdf 内嵌查看。
+隐私站写操作鉴权、pdf 内嵌查看、按需转码(能力说明、关断与缺少 ffmpeg 的提示、非法请求、
+隐私站产物鉴权与产物名白名单、启动清理半成品、真 RMVB 端到端边转边播与产物复用)。

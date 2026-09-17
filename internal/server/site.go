@@ -44,6 +44,9 @@ func (s *site) siteName() string {
 // 模块路径按配置逐个注册成字面量,避免与 /static/ 这类前缀相互遮挡。
 func (s *site) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", s.portal)
+	// 按需转码:能力说明 / 任务状态接口,以及产物(播放列表与分片)的静态服务
+	mux.HandleFunc("GET /api/transcode", s.transcodeAPI)
+	mux.HandleFunc("GET /tc/{key}/{file}", s.transcodeFile)
 	for _, m := range s.srv.cfg.Modules {
 		mux.HandleFunc("GET /"+m.Slug(), s.modulePage(m))
 		mux.HandleFunc("GET /media/"+m.Slug()+"/{rel...}", s.media(m))

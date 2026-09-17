@@ -26,8 +26,11 @@
 {{if eq .View "player"}}
 <section class="player" id="player" hidden data-src="{{.PlayerSrc}}" data-title="{{.PlayerTitle}}">
   {{if .Audio}}<audio id="media" controls preload="metadata"></audio>{{else}}<video id="media" controls playsinline preload="metadata"></video>{{end}}
-  <div class="pbar"><span class="ptitle" id="ptitle"></span><a class="popen" id="popen" href="#" target="_blank" rel="noopener">新窗口打开</a></div>
+  <div class="pbar"><span class="ptitle" id="ptitle"></span><span class="pstat" id="pstat"></span><a class="popen" id="popen" href="#" target="_blank" rel="noopener">新窗口打开</a></div>
 </section>
+{{if not .Audio}}{{/* 浏览器播不了的视频由服务端转 HLS,这里只需要一个 hls.js 播放器 */}}
+<script src="{{.Base}}/static/hls.min.js"></script>
+{{end}}
 {{end}}
 {{if eq .View "grid"}}
 <div class="grid" id="grid">

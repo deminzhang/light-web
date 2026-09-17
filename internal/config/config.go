@@ -39,24 +39,42 @@ func (m *Module) HasExt(ext string) bool { return m.exts[strings.ToLower(ext)] }
 // (video / audio / image / books / novels / soft),这样网址与磁盘目录一一对应。
 func (m Module) Slug() string { return m.Dir }
 
+// Transcode 是视频按需转码配置:浏览器播不了的格式(rmvb / mkv / avi …)
+// 现用 ffmpeg 转成 HLS 再播,产物落磁盘缓存,重看时直接用。
+type Transcode struct {
+	Enabled bool     `json:"enabled"`  // 关掉后接口只回 disabled,页面退回"下载后本地看"
+	FFmpeg  string   `json:"ffmpeg"`   // ffmpeg:绝对路径、PATH 里的名字,或找不到时再试上一级 bin/
+	Cache   string   `json:"cache"`    // 产物缓存目录(相对配置文件所在目录),隐私站另用 <cache>-privacy
+	HLSTime int      `json:"hls_time"` // 每个分片的时长(秒)
+	MaxJobs int      `json:"max_jobs"` // 同时转码的任务数上限
+	Args    []string `json:"args"`     // ffmpeg 输出参数(编码器、码率等)
+}
+
+// templateName 是模板配置的文件名:config.json 不存在时照它复制一份。
+// 模板是入库的那份;config.json 属于本机配置,不进库(见 .gitignore)。
+const templateName = "config0.json"
+
 // Config 是 config.json 的映射,外加解析后的绝对路径与时长。
 type Config struct {
-	Host         string   `json:"host"`
-	Port         int      `json:"port"`
-	PrivacyPass  string   `json:"privacy_pass"`
-	SessionTTL   int      `json:"session_ttl"`    // 隐私登录会话有效期(秒)
-	ScanCacheTTL int      `json:"scan_cache_ttl"` // 目录扫描结果缓存(秒)
-	HomeRoot     string   `json:"home_root"`      // 普通资源根
-	PrivacyRoot  string   `json:"privacy_root"`   // 隐私资源根,挂在 /privacy
-	DisableWrite bool     `json:"disable_write"`  // 关掉上传 / 重命名 / 移动,默认开放
-	Modules      []Module `json:"modules"`
+	Host         string    `json:"host"`
+	Port         int       `json:"port"`
+	PrivacyPass  string    `json:"privacy_pass"`
+	SessionTTL   int       `json:"session_ttl"`    // 隐私登录会话有效期(秒)
+	ScanCacheTTL int       `json:"scan_cache_ttl"` // 目录扫描结果缓存(秒)
+	HomeRoot     string    `json:"home_root"`      // 普通资源根
+	PrivacyRoot  string    `json:"privacy_root"`   // 隐私资源根,挂在 /privacy
+	DisableWrite bool      `json:"disable_write"`  // 关掉上传 / 重命名 / 移动,默认开放
+	Modules      []Module  `json:"modules"`
+	Transcode    Transcode `json:"transcode"`
 
-	HomeDir    string        `json:"-"` // HomeRoot 的绝对路径
-	PrivacyDir string        `json:"-"` // PrivacyRoot 的绝对路径
-	Session    time.Duration `json:"-"` // SessionTTL 转换而来
-	ScanTTL    time.Duration `json:"-"` // ScanCacheTTL 转换而来
-	Generated  bool          `json:"-"` // 本次运行是否新写了默认配置文件
-	SourcePath string        `json:"-"` // 配置文件绝对路径
+	HomeDir        string        `json:"-"` // HomeRoot 的绝对路径
+	PrivacyDir     string        `json:"-"` // PrivacyRoot 的绝对路径
+	Session        time.Duration `json:"-"` // SessionTTL 转换而来
+	ScanTTL        time.Duration `json:"-"` // ScanCacheTTL 转换而来
+	TranscodeCache string        `json:"-"` // Transcode.Cache 的绝对路径
+	Generated      bool          `json:"-"` // 本次运行是否新写了配置文件
+	TemplatePath   string        `json:"-"` // 新写的配置来自哪个模板(用内置默认值时为空)
+	SourcePath     string        `json:"-"` // 配置文件绝对路径
 }
 
 // Addr 返回监听地址,如 0.0.0.0:8080。
@@ -83,6 +101,20 @@ func Default() *Config {
 		HomeRoot:     "Data/home",
 		PrivacyRoot:  "Data/privacy",
 		Modules:      defaultModules(),
+		Transcode:    defaultTranscode(),
+	}
+}
+
+// defaultTranscode 是转码的默认参数:libx264 + aac,HLS 分片 6 秒,同时最多 2 个任务。
+func defaultTranscode() Transcode {
+	return Transcode{
+		Enabled: true,
+		FFmpeg:  "ffmpeg",
+		Cache:   "tc",
+		HLSTime: 6,
+		MaxJobs: 2,
+		Args: []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+			"-c:a", "aac", "-b:a", "128k", "-ac", "2"},
 	}
 }
 
@@ -124,7 +156,8 @@ func defaultModules() []Module {
 	}
 }
 
-// Load 读取配置文件,不存在时先写入默认配置。相对路径一律相对配置文件所在目录解析。
+// Load 读取配置文件,不存在时先生成一份:同目录下有模板 config0.json 就整份复制过来,
+// 没有则把内置默认值落盘。相对路径一律相对配置文件所在目录解析。
 func Load(path string) (*Config, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -133,7 +166,7 @@ func Load(path string) (*Config, error) {
 	cfg := Default()
 	cfg.SourcePath = abs
 	if _, err := os.Stat(abs); os.IsNotExist(err) {
-		if err := writeDefault(abs, cfg); err != nil {
+		if err := createFromTemplate(abs, cfg); err != nil {
 			return nil, err
 		}
 		cfg.Generated = true
@@ -207,6 +240,33 @@ func (c *Config) prepare() error {
 		return err
 	}
 	c.Modules = modules
+	return c.prepareTranscode(base)
+}
+
+// prepareTranscode 补齐转码段里的空值,并把缓存目录解析成绝对路径。
+// 空字段按默认值补上(配置文件里写了 transcode 但漏了某项时也有合理行为)。
+func (c *Config) prepareTranscode(base string) error {
+	def := defaultTranscode()
+	t := &c.Transcode
+	if t.FFmpeg == "" {
+		t.FFmpeg = def.FFmpeg
+	}
+	if t.Cache == "" {
+		t.Cache = def.Cache
+	}
+	if t.HLSTime <= 0 {
+		t.HLSTime = def.HLSTime
+	}
+	if t.MaxJobs <= 0 {
+		t.MaxJobs = def.MaxJobs
+	}
+	if len(t.Args) == 0 {
+		t.Args = def.Args
+	}
+	c.TranscodeCache = resolve(base, t.Cache)
+	if c.TranscodeCache == c.HomeDir || c.TranscodeCache == c.PrivacyDir {
+		return fmt.Errorf("transcode.cache 不能与资源根相同: %s", c.TranscodeCache)
+	}
 	return nil
 }
 
@@ -314,6 +374,8 @@ var reserved = map[string]bool{
 	"media":  true,
 	"login":  true,
 	"logout": true,
+	"api":    true,
+	"tc":     true,
 }
 
 // validSegment 检查字符串能直接当 URL 路径段用,且是单层目录名。
@@ -338,6 +400,29 @@ func resolve(base, p string) string {
 		return filepath.Clean(p)
 	}
 	return filepath.Join(base, p)
+}
+
+// createFromTemplate 生成缺失的配置文件:优先整份复制同目录下的模板(内容格式原样保留,
+// 手写注释式的排版都在),模板不在时退回把内置默认值落盘。
+func createFromTemplate(path string, cfg *Config) error {
+	tpl := filepath.Join(filepath.Dir(path), templateName)
+	if _, err := os.Stat(tpl); err != nil {
+		return writeDefault(path, cfg)
+	}
+	raw, err := os.ReadFile(tpl)
+	if err != nil {
+		return fmt.Errorf("读取模板失败 %s: %w", tpl, err)
+	}
+	// 先验一遍:模板坏了就别把它复制成配置,免得下次启动读到的是一份烂配置。
+	var probe Config
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return fmt.Errorf("模板 %s 不是合法 JSON: %w", tpl, err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		return fmt.Errorf("按模板生成配置失败 %s: %w", path, err)
+	}
+	cfg.TemplatePath = tpl
+	return nil
 }
 
 func writeDefault(path string, cfg *Config) error {

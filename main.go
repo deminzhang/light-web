@@ -27,7 +27,11 @@ func main() {
 		log.Fatalf("配置: %v", err)
 	}
 	if cfg.Generated {
-		log.Printf("已生成默认配置 %s,改完重启生效", cfg.SourcePath)
+		if cfg.TemplatePath != "" {
+			log.Printf("已按模板 %s 生成配置 %s,改完重启生效", cfg.TemplatePath, cfg.SourcePath)
+		} else {
+			log.Printf("已生成默认配置 %s,改完重启生效", cfg.SourcePath)
+		}
 	}
 	if err := cfg.EnsureDirs(); err != nil {
 		log.Fatalf("资源目录: %v", err)
@@ -71,4 +75,5 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("退出: %v", err)
 	}
+	srv.Close() // 收掉还在跑的 ffmpeg 转码进程
 }
