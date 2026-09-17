@@ -1,0 +1,53 @@
+{
+  "host": "0.0.0.0",
+  "port": 8080,
+  "privacy_pass": "privatepage987546",
+  "session_ttl": 43200,
+  "scan_cache_ttl": 30,
+  "home_root": "Data/home",
+  "privacy_root": "Data/privacy",
+  "modules": [
+    {
+      "kind": "video",
+      "dir": "video",
+      "label": "视频",
+      "desc": "mp4 / mkv / rmvb 等,支持拖动进度、倍速、画中画",
+      "exts": ["mp4", "webm", "ogv", "ogg", "mov", "m4v", "mkv", "avi", "flv", "wmv", "ts", "mpeg", "mpg", "3gp", "rmvb", "f4v", "kux", "qmv"]
+    },
+    {
+      "kind": "audio",
+      "dir": "audio",
+      "label": "音频",
+      "desc": "mp3 / flac / m4a 等在线播放",
+      "exts": ["mp3", "wav", "ogg", "oga", "m4a", "aac", "flac", "opus", "wma", "ape"]
+    },
+    {
+      "kind": "image",
+      "dir": "image",
+      "label": "图片",
+      "desc": "图库浏览,点击放大,方向键翻页",
+      "exts": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif"]
+    },
+    {
+      "kind": "book",
+      "dir": "books",
+      "label": "图书",
+      "desc": "pdf 直接阅览,epub / txt / docx / csv 转文本阅读",
+      "exts": ["pdf", "epub", "mobi", "azw3", "chm", "doc", "docx", "txt", "md", "csv"]
+    },
+    {
+      "kind": "novel",
+      "dir": "novels",
+      "label": "小说",
+      "desc": "txt / md 自动分章阅读,字号可调",
+      "exts": ["txt", "md"]
+    },
+    {
+      "kind": "app",
+      "dir": "soft",
+      "label": "应用",
+      "desc": "apk / exe / zip 等安装包下载",
+      "exts": ["apk", "apks", "xapk", "ipa", "exe", "msi", "zip", "7z", "rar", "dmg", "deb", "rpm", "iso"]
+    }
+  ]
+}

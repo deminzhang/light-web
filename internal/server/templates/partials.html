@@ -1,0 +1,44 @@
+{{define "head"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="{{.Base}}/static/style.css">
+</head>
+<body class="page-{{.Page}}">
+{{end}}
+
+{{define "nav"}}
+<nav class="topnav">
+  <a class="brand" href="/">主页</a>
+  {{range .Nav}}<a class="navlink{{if .Active}} active{{end}}" href="{{.Href}}">{{.Label}}</a>{{end}}
+  {{if .Privacy}}<a class="navlink privacy" href="{{.Base}}/logout">退出</a>
+  {{else}}<a class="navlink privacy" href="/privacy">管理</a>{{end}}
+</nav>
+{{end}}
+
+{{define "ops"}}{{if .Rename}}
+<details class="ops">
+  <summary title="重命名 / 移动到子文件夹">⋯</summary>
+  <div class="opbox">
+    <form class="op" method="post" action="{{.Rename}}">
+      <input type="hidden" name="rel" value="{{.Rel}}">
+      <input class="opinput" type="text" name="name" value="{{.Name}}" aria-label="新文件名" required>
+      <button class="btn" type="submit">重命名</button>
+    </form>
+    <form class="op" method="post" action="{{.Move}}">
+      <input type="hidden" name="rel" value="{{.Rel}}">
+      <input class="opinput" type="text" name="dir" list="movetargets" placeholder="目标文件夹，留空=根目录" aria-label="目标文件夹">
+      <button class="btn" type="submit">移动</button>
+    </form>
+  </div>
+</details>
+{{end}}{{end}}
+
+{{define "foot"}}
+<script src="{{.Base}}/static/app.js"></script>
+</body>
+</html>
+{{end}}

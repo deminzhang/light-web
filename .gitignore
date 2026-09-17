@@ -1,3 +1,6 @@
+# 资源目录:媒体文件(含隐私内容)不入库
+Data/
+
 # If you prefer the allow list template instead of the deny list, see community template:
 # https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
 #
@@ -11,7 +14,7 @@
 # Test binary, built with `go test -c`
 *.test
 
-# Code coverage profiles and other test artifacts
+# Output of the go coverage tool, specifically when used with LiteIDE
 *.out
 coverage.*
 *.coverprofile
@@ -26,6 +29,10 @@ go.work.sum
 
 # env file
 .env
+
+# 编译产物
+/light-web
+/light-web.exe
 
 # Editor/IDE
 # .idea/

@@ -1,0 +1,13 @@
+{{template "head" .}}
+<main class="loginwrap">
+  <form class="login" method="post" action="{{.Base}}/login">
+    <h1>管理员</h1>
+    <p class="sub">请输入访问密码</p>
+    <input class="pass" type="password" name="pass" placeholder="密码" autofocus autocomplete="current-password">
+    <input type="hidden" name="next" value="{{.LoginNext}}">
+    <button class="submit" type="submit">进入</button>
+    {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+  </form>
+  <a class="back" href="/">返回主页</a>
+</main>
+{{template "foot" .}}

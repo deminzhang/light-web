@@ -1,0 +1,61 @@
+{{template "head" .}}{{template "nav" .}}
+<main>
+<header class="modhead">
+  <h1>{{.Heading}}</h1>
+  <p class="cnt">{{.Count}}</p>
+</header>
+{{if .Flash}}<div class="notice {{if .FlashErr}}bad{{else}}ok{{end}}">{{.Flash}}</div>{{end}}
+{{if .Notice}}<div class="notice">{{.Notice}}</div>{{end}}
+{{if .Write}}
+<form class="upform" id="upform" method="post" enctype="multipart/form-data" action="{{.Base}}/{{.Kind}}/upload">
+  <select class="dirsel" name="dir" id="updir" title="传到哪个文件夹">
+    <option value="">模块根目录</option>
+    {{range .Dirs}}<option value="{{.}}">{{.}}</option>{{end}}
+  </select>
+  <input class="fileinput" type="file" name="file" id="upfile" multiple required>
+  <button class="btn" type="submit">上传到当前文件夹</button>
+</form>
+<datalist id="movetargets">{{range .Dirs}}<option value="{{.}}"></option>{{end}}</datalist>
+{{end}}
+{{if .Files}}
+<div class="toolbar">
+  <input class="filter" id="filter" type="search" placeholder="筛选名称…" autocomplete="off">
+  {{if .Folders}}<select class="foldersel" id="folder"><option value="">全部文件夹</option>{{range .Folders}}<option value="{{.}}"{{if eq . $.CurDir}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
+  <span class="fcount" id="fcount"></span>
+</div>
+{{if eq .View "player"}}
+<section class="player" id="player" hidden data-src="{{.PlayerSrc}}" data-title="{{.PlayerTitle}}">
+  {{if .Audio}}<audio id="media" controls preload="metadata"></audio>{{else}}<video id="media" controls playsinline preload="metadata"></video>{{end}}
+  <div class="pbar"><span class="ptitle" id="ptitle"></span><a class="popen" id="popen" href="#" target="_blank" rel="noopener">新窗口打开</a></div>
+</section>
+{{end}}
+{{if eq .View "grid"}}
+<div class="grid" id="grid">
+  {{range .Files}}<figure class="thumb" data-name="{{.Rel}}" data-dir="{{.Dir}}" data-url="{{.URL}}">
+    <img src="{{.URL}}" alt="{{.Name}}" loading="lazy">
+    <figcaption><span class="fname">{{.Name}}</span>{{template "ops" .}}</figcaption>
+  </figure>
+  {{end}}
+</div>
+<div class="lightbox" id="lightbox" hidden>
+  <button class="lbclose" id="lbclose" aria-label="关闭">✕</button>
+  <button class="lbnav lbprev" id="lbprev" aria-label="上一张">‹</button>
+  <button class="lbnav lbnext" id="lbnext" aria-label="下一张">›</button>
+  <img class="lbimg" id="lbimg" alt="">
+  <div class="lbbar"><span id="lbtitle"></span><span id="lbcount"></span><a id="lbopen" href="#" target="_blank" rel="noopener">原图</a></div>
+</div>
+{{else}}
+<ul class="list" id="list">
+  {{range .Files}}<li class="row" data-name="{{.Rel}}" data-dir="{{.Dir}}" data-url="{{.URL}}"{{if .Play}} data-play="1"{{end}}>
+    <a class="name" href="{{.Href}}"{{if .NewTab}} target="_blank" rel="noopener"{{end}}{{if .Download}} download{{end}}>{{.Name}}</a>
+    {{if .Alt}}<a class="alt" href="{{.Alt}}" target="_blank" rel="noopener">原文件</a>{{end}}
+    <span class="meta">{{.Size}} · {{.Mod}}{{if .Dir}} · {{.Dir}}{{end}}</span>
+    {{template "ops" .}}
+  </li>
+  {{end}}
+</ul>
+{{end}}
+<div class="none" id="none" hidden>没有匹配的项</div>
+{{end}}
+</main>
+{{template "foot" .}}

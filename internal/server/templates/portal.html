@@ -1,0 +1,24 @@
+{{template "head" .}}{{template "nav" .}}
+<main>
+<header class="hero">
+  <h1>{{.Heading}}</h1>
+  <p class="sub">{{.Sub}}</p>
+</header>
+<div class="portal">
+  {{range .Cards}}
+  <a class="card" href="{{.Href}}">
+    <h2>{{.Label}}</h2>
+    <div class="cnt">{{.Count}}</div>
+    <p class="desc">{{.Note}}</p>
+  </a>
+  {{end}}
+  {{if not .Privacy}}
+  <a class="card" href="/privacy">
+    <h2>管理</h2>
+    <div class="cnt">需密码</div>
+    <p class="desc">独立资源目录，密码进入</p>
+  </a>
+  {{end}}
+</div>
+</main>
+{{template "foot" .}}

@@ -1,0 +1,49 @@
+{{template "head" .}}{{template "nav" .}}
+<main>
+<header class="modhead">
+  <h1>{{.Heading}}</h1>
+  <p class="cnt">{{.Count}}</p>
+  <p class="toolbar">
+    <a class="back" href="{{.BackHref}}">返回列表</a>
+    {{if .FileURL}}<a class="alt" href="{{.FileURL}}" target="_blank" rel="noopener">原文件</a>{{end}}
+    {{if .Paragraphs}}<span class="fontsize"><button id="fontdec" type="button">A-</button><button id="fontinc" type="button">A+</button></span>{{end}}
+  </p>
+</header>
+{{if .Notice}}<div class="notice">{{.Notice}}</div>{{end}}
+{{if .Embed}}
+<div class="viewerwrap">
+  <iframe class="pdfview" src="{{.Embed}}" title="{{.Heading}}"></iframe>
+</div>
+{{end}}
+{{range .Sheets}}
+<div class="sheet">
+  <h3 class="sheettitle">{{.Title}}</h3>
+  <div class="tblwrap">
+    <table class="tbl">
+      <tbody>
+        {{range .Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+{{end}}
+{{if .Paragraphs}}
+<div class="reader">
+  <aside class="toc" id="toc">
+    {{range .Chapters}}<a class="toclink{{if .Active}} active{{end}}" href="{{.Href}}">{{.Title}}</a>
+    {{end}}
+  </aside>
+  <article class="content" id="content">
+    <h2 class="ctitle">{{.ChapterTitle}}</h2>
+    <div class="ctext" id="ctext">{{range .Paragraphs}}<p>{{.}}</p>{{end}}</div>
+    <nav class="chnav">
+      {{if .Prev}}<a class="prev" href="{{.Prev}}">上一章</a>{{else}}<span class="prev">上一章</span>{{end}}
+      <a class="toclink" href="{{.BackHref}}">目录</a>
+      {{if .Next}}<a class="next" href="{{.Next}}">下一章</a>{{else}}<span class="next">下一章</span>{{end}}
+    </nav>
+  </article>
+</div>
+{{end}}
+</main>
+{{template "foot" .}}
