@@ -36,8 +36,8 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, tpl: tpl, sessions: newSessions(), tc: newTranscoder(cfg)}
 	s.tc.sweep() // 上次留下的半成品不能当成品用
-	s.home = newSite(s, cfg.HomeDir, false)
-	s.privacy = newSite(s, cfg.PrivacyDir, true)
+	s.home = newSite(s, cfg.HomeRoots, false)
+	s.privacy = newSite(s, cfg.PrivacyRoots, true)
 	return s, nil
 }
 
@@ -68,7 +68,9 @@ func (s *Server) privacyHandler() http.Handler {
 	strip := http.StripPrefix("/privacy", inner)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/privacy/login" { // 登录页本身必须放行
+		// 登录页本身与它的样式脚本必须放行:静态资源是内嵌的,不含隐私内容,
+		// 挡了的话登录页只能是一张没有样式的白页
+		if p := r.URL.Path; p == "/privacy/login" || strings.HasPrefix(p, "/privacy/static/") {
 			strip.ServeHTTP(w, r)
 			return
 		}
@@ -76,6 +78,9 @@ func (s *Server) privacyHandler() http.Handler {
 			if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
 				http.Redirect(w, r, "/privacy/login?next="+url.QueryEscape(r.URL.Path), http.StatusFound)
 				return
+			}
+			if r.Method != http.MethodGet { // 写操作被挡下来时留个记录:页面上只会看到一行 403
+				log.Printf("隐私站未登录,挡下 %s %s,来自 %s", r.Method, r.URL.Path, r.RemoteAddr)
 			}
 			http.Error(w, "403 需要密码访问", http.StatusForbidden)
 			return

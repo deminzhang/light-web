@@ -19,7 +19,7 @@ import (
 
 func main() {
 	cfgPath := flag.String("config", "config.json", "配置文件路径")
-	addr := flag.String("addr", "", "监听地址,覆盖配置里的 host 与 port,例如 :8080")
+	listenFlag := flag.String("listen", "", "监听地址,覆盖配置里的 host 与 port,例如 0.0.0.0:58080")
 	flag.Parse()
 
 	cfg, err := config.Load(*cfgPath)
@@ -42,8 +42,8 @@ func main() {
 	}
 
 	listen := cfg.Addr()
-	if *addr != "" {
-		listen = *addr
+	if *listenFlag != "" {
+		listen = *listenFlag
 	}
 	httpSrv := &http.Server{
 		Addr:              listen,
@@ -59,8 +59,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("监听失败 %s: %v", listen, err)
 	}
-	log.Printf("普通资源: %s", cfg.HomeDir)
-	log.Printf("隐私资源: %s (访问 /privacy,需密码)", cfg.PrivacyDir)
+	log.Printf("普通资源: %s", config.Describe(cfg.HomeRoots))
+	log.Printf("隐私资源: %s (访问 /privacy,需密码)", config.Describe(cfg.PrivacyRoots))
 	log.Printf("已监听 http://%s", ln.Addr())
 
 	go func() {

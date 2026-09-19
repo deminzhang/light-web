@@ -383,6 +383,48 @@ func TestTranscodeEndToEnd(t *testing.T) {
 	}
 }
 
+// TestRenameWhileTranscoding 确认正在转码的文件也改得了名:写操作先叫停 ffmpeg 再动手。
+// Windows 上 ffmpeg 攥着源文件,不叫停就改不了名(从前页面表现就是"点重命名没反应"),
+// 何况路径一变,按路径算出来的产物缓存也作废了。
+func TestRenameWhileTranscoding(t *testing.T) {
+	ffmpeg := ffmpegPath(t)
+	clip := makeRMVB(t, ffmpeg, 40)
+	extra := fmt.Sprintf(`,"transcode":{"ffmpeg":%q,"hls_time":2,"max_jobs":1,"args":[`+
+		`"-c:v","libx264","-preset","slow","-crf","23","-pix_fmt","yuv420p",`+
+		`"-c:a","aac","-b:a","128k","-ac","2"]}`, filepath.ToSlash(ffmpeg))
+	ts, root := tcServer(t, extra, map[string]string{"Data/home/video/短片.rmvb": clip}, nil)
+	c := noRedirect()
+
+	resp, first := tcGet(t, ts, &http.Client{}, tcAPI("短片.rmvb"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("起转码 = %d %s", resp.StatusCode, first.Error)
+	}
+	if first.State == "busy" || first.State == "error" {
+		t.Fatalf("起转码 = %q (%s)", first.State, first.Error)
+	}
+	running := first.State == "running"
+
+	renameResp, _ := post(t, ts, c, "/video/rename", url.Values{"rel": {"短片.rmvb"}, "name": {"改名了.rmvb"}})
+	if msg := flash(t, renameResp, "err"); msg != "" {
+		t.Fatalf("转码中重命名 = %q, 期望成功", msg)
+	}
+	if _, body := get(t, ts, c, "/video"); !strings.Contains(body, "改名了.rmvb") {
+		t.Errorf("列表里没有改名后的文件: %.200s", body)
+	}
+	if !running {
+		t.Logf("这次转码已经收尾(%s),跳过半成品清理的检查", first.State)
+		return
+	}
+	// 被叫停的任务不留半成品:进程退出后 finish 的失败分支会把产物目录清掉
+	for i := 0; i < 60; i++ {
+		if _, err := os.Stat(filepath.Join(root, "tc", first.Key)); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Error("被叫停的转码留下了半成品产物")
+}
+
 // firstSegment 从播放列表里挑出第一个分片名。
 func firstSegment(playlist string) string {
 	for _, line := range strings.Split(playlist, "\n") {

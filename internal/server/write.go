@@ -1,6 +1,7 @@
-// 模块目录的写操作:上传(写进当前看的文件夹)、重命名、移动到本模块的子文件夹。
+// 模块目录的写操作:上传(写进当前看的文件夹)、新建子文件夹、重命名、移动到本模块的子文件夹、删除文件。
 // 三条规则贯穿所有操作:目标必须落在模块目录之内、文件名必须是单层名字、
 // 扩展名必须属于该模块(否则写进去也列不出来,等于丢文件)。
+// 删除是唯一不可撤销的操作,只认文件、不认目录,页面上的按钮还要过一次确认。
 // 配置里 disable_write=true 时这些路径一律 403,页面上也不会出现表单。
 // 隐私站的写操作由 privacyHandler 那层会话校验兜底,未登录是 403。
 package server
@@ -16,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/deminzhang/light-web/internal/config"
 	"github.com/deminzhang/light-web/internal/library"
@@ -25,9 +27,32 @@ import (
 // 上传的文件始终流式写盘,不整块进内存。
 const formMemory = 32 << 20
 
+// logOp 记一笔写操作。页面上"点了没反应"时,这份记录是唯一能分清
+// "请求根本没到" 与 "请求到了但被拒 / 失败" 的东西,排查省事;
+// 末尾带上客户端标记,好知道是哪个浏览器在点。
+func logOp(r *http.Request, m config.Module, format string, args ...any) {
+	log.Printf("%s %s [%s] %s (%s)", r.Method, r.URL.Path, m.Slug(), fmt.Sprintf(format, args...), clientHint(r))
+}
+
+// clientHint 从 User-Agent 里挑一个能认出浏览器的短标记。
+func clientHint(r *http.Request) string {
+	ua := r.UserAgent()
+	if ua == "" {
+		return "无 UA"
+	}
+	if i := strings.IndexByte(ua, ' '); i > 0 && i < 40 {
+		return ua[:i]
+	}
+	if len(ua) > 40 {
+		return ua[:40]
+	}
+	return ua
+}
+
 // allowWrite 检查配置是否允许写操作。
-func (s *site) allowWrite(w http.ResponseWriter) bool {
+func (s *site) allowWrite(w http.ResponseWriter, r *http.Request, m config.Module) bool {
 	if s.srv.cfg.DisableWrite {
+		logOp(r, m, "拒绝:配置里关掉了写操作")
 		http.Error(w, "403 写操作已关闭(disable_write)", http.StatusForbidden)
 		return false
 	}
@@ -37,6 +62,11 @@ func (s *site) allowWrite(w http.ResponseWriter) bool {
 // writeBack 写操作结束后回到模块列表页,并把结果提示挂在查询串上;
 // dir 决定列表回来时停在哪个文件夹(对应列表页顶部的文件夹筛选)。
 func (s *site) writeBack(w http.ResponseWriter, r *http.Request, m config.Module, dir, msg string, failed bool) {
+	if failed {
+		logOp(r, m, "失败:%s", msg)
+	} else {
+		logOp(r, m, "%s", msg)
+	}
 	q := url.Values{}
 	if dir != "" {
 		q.Set("dir", dir)
@@ -130,11 +160,71 @@ func dirLabel(dir string) string {
 // extHint 列出模块收录的扩展名,出错提示里用。
 func extHint(m config.Module) string { return strings.Join(m.Exts, " / ") }
 
+// 改名 / 删除撞上"文件被占用"时的等待:重试次数 × 间隔。
+// 占住文件的通常是刚被叫停、还在收尾的 ffmpeg,或正在断开连接的播放流,等几百毫秒就会让开。
+const (
+	busyRetries = 8
+	busyWait    = 250 * time.Millisecond
+)
+
+// retryBusy 反复试一个会被"文件被占用"挡住的动作(改名 / 删除)。
+// 别的错误(路径不存在、权限不足)立刻返回,不做无谓等待。
+func retryBusy(op func() error) error {
+	err := op()
+	for i := 0; err != nil && fileBusy(err) && i < busyRetries; i++ {
+		time.Sleep(busyWait)
+		err = op()
+	}
+	return err
+}
+
+// busyHint 给失败提示补一句人话:Windows 上最常见的失败原因是文件正被播放 / 转码占用。
+func busyHint(err error) string {
+	if fileBusy(err) {
+		return "，文件正被别的程序占用(比如正在播放或转码)，停掉后再试"
+	}
+	return ""
+}
+
+// mkdir 在模块目录下新建一个子文件夹(可多级,如 合集/第二季),好让上传有个落脚的地方。
+// 和别的写操作守同一条规矩:只能落在模块目录之内,隐藏目录与盘符一律拒绝;
+// 已经存在的当成功提示,重复点一下不该报红。
+func (s *site) mkdir(m config.Module) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowWrite(w, r, m) {
+			return
+		}
+		raw := strings.TrimSpace(r.FormValue("dir"))
+		if raw == "" {
+			s.writeBack(w, r, m, "", "新建文件夹要先填个名字", true)
+			return
+		}
+		if rel, _, ok := s.targetIn(m, raw, false); ok {
+			s.writeBack(w, r, m, rel, "文件夹已经存在:"+rel, false)
+			return
+		}
+		rel, _, ok := s.targetIn(m, raw, true)
+		if !ok {
+			// 撞上已有文件和名字不合法是两码事,分开说
+			base, _, rest := s.moduleRoot(m, raw)
+			if full, valid := library.Resolve(base, rest); valid {
+				if info, err := os.Stat(full); err == nil && !info.IsDir() {
+					s.writeBack(w, r, m, "", "这里已经有个同名文件:"+raw, true)
+					return
+				}
+			}
+			s.writeBack(w, r, m, "", "文件夹名不合法(不能越出模块目录,也不能以 . 或 $ 开头)", true)
+			return
+		}
+		s.writeBack(w, r, m, rel, "已新建文件夹 "+rel+",接下来传到这儿就行", false)
+	}
+}
+
 // upload 把 multipart 表单里的文件写进 dir 指定的子目录(留空 = 模块根目录)。
 // 先整批校验再落盘:任何一个文件不合格就全批拒绝,不会留下半截结果。
 func (s *site) upload(m config.Module) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.allowWrite(w) {
+		if !s.allowWrite(w, r, m) {
 			return
 		}
 		if err := r.ParseMultipartForm(formMemory); err != nil {
@@ -153,13 +243,12 @@ func (s *site) upload(m config.Module) http.HandlerFunc {
 			s.writeBack(w, r, m, raw, "没有选择文件", true)
 			return
 		}
-		root := filepath.Join(s.root, m.Dir)
-		dirClean, dirFull, ok := targetDir(root, raw, true)
+		base, _, _ := s.moduleRoot(m, raw)
+		dirClean, dirFull, ok := s.targetIn(m, raw, true)
 		if !ok {
 			s.writeBack(w, r, m, raw, "目标文件夹不合法", true)
 			return
 		}
-
 		names := make([]string, 0, len(headers))
 		dsts := make([]string, 0, len(headers))
 		seen := make(map[string]bool, len(headers))
@@ -203,7 +292,7 @@ func (s *site) upload(m config.Module) http.HandlerFunc {
 			}
 			log.Printf("上传 %s", dsts[i])
 		}
-		library.Invalidate(root, m)
+		library.Invalidate(base, m)
 		s.writeBack(w, r, m, dirClean,
 			fmt.Sprintf("已上传 %d 个文件到 %s:%s", len(names), dirLabel(dirClean), strings.Join(names, "、")), false)
 	}
@@ -230,18 +319,20 @@ func saveUpload(fh *multipart.FileHeader, dst string) error {
 // rename 只改文件名,文件留在原文件夹;新名字的扩展名仍须属于本模块。
 func (s *site) rename(m config.Module) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.allowWrite(w) {
+		if !s.allowWrite(w, r, m) {
 			return
 		}
-		root := filepath.Join(s.root, m.Dir)
 		rel := r.FormValue("rel")
-		src, ok := library.Resolve(root, rel)
+		base, _, _ := s.moduleRoot(m, rel)
+		src, ok := s.pathIn(m, rel)
 		if !ok {
+			logOp(r, m, "拒绝:路径不合法 %q", rel)
 			http.Error(w, "400 路径不合法", http.StatusBadRequest)
 			return
 		}
 		info, err := os.Stat(src)
 		if err != nil || info.IsDir() {
+			logOp(r, m, "拒绝:文件不存在 %q", rel)
 			http.Error(w, "404 文件不存在", http.StatusNotFound)
 			return
 		}
@@ -266,11 +357,13 @@ func (s *site) rename(m config.Module) http.HandlerFunc {
 			s.writeBack(w, r, m, dirClean, name+" 已经存在", true)
 			return
 		}
-		if err := os.Rename(src, dst); err != nil {
-			s.writeBack(w, r, m, dirClean, "重命名失败:"+err.Error(), true)
+		// 转码中的 ffmpeg 捏着源文件:不叫停,Windows 上改不了名,产物也随路径一起作废
+		s.srv.tc.stopSource(src)
+		if err := retryBusy(func() error { return os.Rename(src, dst) }); err != nil {
+			s.writeBack(w, r, m, dirClean, "重命名失败:"+err.Error()+busyHint(err), true)
 			return
 		}
-		library.Invalidate(root, m)
+		library.Invalidate(base, m)
 		log.Printf("重命名 %s → %s", src, dst)
 		s.writeBack(w, r, m, dirClean, "已重命名为 "+name, false)
 	}
@@ -279,22 +372,24 @@ func (s *site) rename(m config.Module) http.HandlerFunc {
 // move 把文件挪到本模块的另一个子文件夹(留空 = 模块根目录),文件夹不存在就建。
 func (s *site) move(m config.Module) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.allowWrite(w) {
+		if !s.allowWrite(w, r, m) {
 			return
 		}
-		root := filepath.Join(s.root, m.Dir)
 		rel := r.FormValue("rel")
-		src, ok := library.Resolve(root, rel)
+		base, _, _ := s.moduleRoot(m, rel)
+		src, ok := s.pathIn(m, rel)
 		if !ok {
+			logOp(r, m, "拒绝:路径不合法 %q", rel)
 			http.Error(w, "400 路径不合法", http.StatusBadRequest)
 			return
 		}
 		info, err := os.Stat(src)
 		if err != nil || info.IsDir() {
+			logOp(r, m, "拒绝:文件不存在 %q", rel)
 			http.Error(w, "404 文件不存在", http.StatusNotFound)
 			return
 		}
-		dirClean, dirFull, ok := targetDir(root, r.FormValue("dir"), true)
+		dirClean, dirFull, ok := s.targetIn(m, r.FormValue("dir"), true)
 		if !ok {
 			s.writeBack(w, r, m, fileDir(rel), "目标文件夹不合法", true)
 			return
@@ -309,13 +404,47 @@ func (s *site) move(m config.Module) http.HandlerFunc {
 			s.writeBack(w, r, m, dirClean, name+" 在目标文件夹里已经存在", true)
 			return
 		}
-		if err := os.Rename(src, dst); err != nil {
-			s.writeBack(w, r, m, dirClean, "移动失败:"+err.Error(), true)
+		s.srv.tc.stopSource(src) // 同上:转码占着源文件
+		if err := retryBusy(func() error { return os.Rename(src, dst) }); err != nil {
+			s.writeBack(w, r, m, dirClean, "移动失败:"+err.Error()+busyHint(err), true)
 			return
 		}
-		library.Invalidate(root, m)
+		library.Invalidate(base, m)
 		log.Printf("移动 %s → %s", src, dst)
 		s.writeBack(w, r, m, dirClean,
 			fmt.Sprintf("已把 %s 移动到 %s", name, dirLabel(dirClean)), false)
+	}
+}
+
+// remove 删除模块目录里的一个文件,删掉就找不回来了(页面上先弹一次确认)。
+// 文件夹不在这条路上:目录不存在管理器,误删一整目录的代价太大,与重命名 / 移动一样只认文件。
+func (s *site) remove(m config.Module) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowWrite(w, r, m) {
+			return
+		}
+		rel := r.FormValue("rel")
+		base, _, _ := s.moduleRoot(m, rel)
+		src, ok := s.pathIn(m, rel)
+		if !ok {
+			logOp(r, m, "拒绝:路径不合法 %q", rel)
+			http.Error(w, "400 路径不合法", http.StatusBadRequest)
+			return
+		}
+		info, err := os.Stat(src)
+		if err != nil || info.IsDir() {
+			logOp(r, m, "拒绝:文件不存在 %q", rel)
+			http.Error(w, "404 文件不存在", http.StatusNotFound)
+			return
+		}
+		dirClean := fileDir(rel)
+		s.srv.tc.stopSource(src) // 转码中的 ffmpeg 捏着源文件,不叫停就删不掉
+		if err := retryBusy(func() error { return os.Remove(src) }); err != nil {
+			s.writeBack(w, r, m, dirClean, "删除失败:"+err.Error()+busyHint(err), true)
+			return
+		}
+		library.Invalidate(base, m)
+		log.Printf("删除 %s", src)
+		s.writeBack(w, r, m, dirClean, "已删除 "+filepath.Base(src), false)
 	}
 }

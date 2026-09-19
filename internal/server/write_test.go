@@ -8,6 +8,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -120,6 +122,81 @@ func TestUpload(t *testing.T) {
 	}
 }
 
+// TestMkdir 覆盖上传位置的新建子文件夹:能一次建多级、建完就是上传目标、名字不合法一律拒绝。
+func TestMkdir(t *testing.T) {
+	ts, root := newServerRoot(t, "")
+	c := noRedirect()
+	videoDir := filepath.Join(root, "Data", "home", "video")
+
+	// 新建一个子文件夹:回到列表页时它就是上传目标
+	resp, _ := post(t, ts, c, "/video/mkdir", url.Values{"dir": {"合集"}})
+	if resp.StatusCode != http.StatusSeeOther || flash(t, resp, "err") != "" {
+		t.Fatalf("新建文件夹 = %d %q", resp.StatusCode, flash(t, resp, "err"))
+	}
+	if msg := flash(t, resp, "ok"); !strings.Contains(msg, "合集") {
+		t.Errorf("成功提示 = %q", msg)
+	}
+	if dir := flash(t, resp, "dir"); dir != "合集" {
+		t.Errorf("新建后回跳的文件夹 = %q, 期望 合集", dir)
+	}
+	if info, err := os.Stat(filepath.Join(videoDir, "合集")); err != nil || !info.IsDir() {
+		t.Fatalf("磁盘上没有建出文件夹: %v", err)
+	}
+
+	// 列表页把新建的文件夹当作上传目标,接着就能传进去
+	_, body := get(t, ts, c, "/video?dir="+url.QueryEscape("合集"))
+	if !strings.Contains(body, `<option value="合集" selected>合集</option>`) {
+		t.Errorf("新建的文件夹没成为上传目标: %.400s", body)
+	}
+	if resp, _ := uploadPost(t, ts, c, "/video/upload", "合集", map[string]string{"片.mp4": "x"}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("传到新建的文件夹 = %d", resp.StatusCode)
+	}
+	if _, body := get(t, ts, c, "/video"); !strings.Contains(body, `data-name="合集/片.mp4"`) {
+		t.Errorf("文件没落到新建的文件夹里: %.300s", body)
+	}
+
+	// 多级文件夹一次建好
+	if resp, _ := post(t, ts, c, "/video/mkdir", url.Values{"dir": {"剧集/第一季"}}); flash(t, resp, "err") != "" {
+		t.Fatalf("建多级文件夹 = %q", flash(t, resp, "err"))
+	}
+	if info, err := os.Stat(filepath.Join(videoDir, "剧集", "第一季")); err != nil || !info.IsDir() {
+		t.Errorf("多级文件夹没建出来: %v", err)
+	}
+
+	// 已经存在的当成功提示:重复点一下不该报红
+	resp, _ = post(t, ts, c, "/video/mkdir", url.Values{"dir": {"合集"}})
+	if flash(t, resp, "err") != "" || !strings.Contains(flash(t, resp, "ok"), "已经存在") {
+		t.Errorf("重复新建的提示 = ok %q / err %q", flash(t, resp, "ok"), flash(t, resp, "err"))
+	}
+
+	// 不合法的名字:空、越界、隐藏目录、盘符、撞上已有文件 —— 一个都不该动磁盘
+	for _, c1 := range []struct{ name, dir, want string }{
+		{"空名字", "", "先填个名字"},
+		{"只有空格", "   ", "先填个名字"},
+		{"越界", "../逃逸", "不合法"},
+		{"穿到上级", "剧集/../../逃逸", "不合法"},
+		{"隐藏目录", ".cache", "不合法"},
+		{"隐藏段", "合集/.git", "不合法"},
+		{"盘符", `C:\temp`, "不合法"},
+		{"撞上已有文件", "影片.mp4", "同名文件"},
+	} {
+		resp, _ := post(t, ts, c, "/video/mkdir", url.Values{"dir": {c1.dir}})
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Errorf("%s: 状态 = %d, 期望 303", c1.name, resp.StatusCode)
+			continue
+		}
+		if msg := flash(t, resp, "err"); !strings.Contains(msg, c1.want) {
+			t.Errorf("%s(%q) 的提示 = %q, 期望包含 %q", c1.name, c1.dir, msg, c1.want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "逃逸")); !os.IsNotExist(err) {
+		t.Error("越界的文件夹居然建出来了")
+	}
+	if _, err := os.Stat(filepath.Join(root, "Data", "home", "audio", "合集")); !os.IsNotExist(err) {
+		t.Error("新建的文件夹跑到了别的模块")
+	}
+}
+
 // TestRenameAndMove 覆盖重命名与移动到本模块子文件夹,以及两种操作的拒绝路径。
 func TestRenameAndMove(t *testing.T) {
 	ts := newTestServer(t)
@@ -204,6 +281,97 @@ func TestRenameAndMove(t *testing.T) {
 	}
 }
 
+// TestDelete 覆盖删除文件:删掉后列表与媒体直链都没了,以及目录 / 越界 / 重复删除的拒绝路径。
+func TestDelete(t *testing.T) {
+	ts := newTestServer(t)
+	c := noRedirect()
+
+	// 页面上确实挂了删除表单,且删除前问一句
+	if _, body := get(t, ts, c, "/novels"); !strings.Contains(body, `action="/novels/delete"`) ||
+		!strings.Contains(body, "onsubmit=") {
+		t.Errorf("列表页里没有删除表单: %.300s", body)
+	}
+
+	// 子目录里的文件也删得掉,删完回到所在文件夹
+	if resp, _ := uploadPost(t, ts, c, "/video/upload", "卷", map[string]string{"临时.mp4": "x"}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("准备子目录文件失败: %d", resp.StatusCode)
+	}
+	resp, _ := post(t, ts, c, "/video/delete", url.Values{"rel": {"卷/临时.mp4"}})
+	if resp.StatusCode != http.StatusSeeOther || flash(t, resp, "err") != "" {
+		t.Fatalf("删除 = %d %q", resp.StatusCode, flash(t, resp, "err"))
+	}
+	if msg := flash(t, resp, "ok"); !strings.Contains(msg, "已删除") {
+		t.Errorf("删除提示 = %q", msg)
+	}
+	if dir := flash(t, resp, "dir"); dir != "卷" {
+		t.Errorf("删除后的回跳文件夹 = %q, 期望 卷", dir)
+	}
+	if _, body := get(t, ts, c, "/video"); strings.Contains(body, "临时.mp4") {
+		t.Errorf("删除后列表里还有这个文件: %.300s", body)
+	}
+	if resp, _ := getMedia(t, ts, c, "/media/video/"+url.PathEscape("卷/临时.mp4")); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("删除后取直链 = %d, 期望 404", resp.StatusCode)
+	}
+	// 只删文件不删目录:空掉的"卷"还在上传目标的候选里
+	if _, body := get(t, ts, c, "/video"); !strings.Contains(body, `<option value="卷">卷</option>`) {
+		t.Errorf("删除文件连带弄没了目录: %.400s", body)
+	}
+
+	for _, c1 := range []struct {
+		name string
+		rel  string
+		want int
+	}{
+		{"目标是目录", "卷", http.StatusNotFound},
+		{"越界", "../../config.json", http.StatusBadRequest},
+		{"空路径", "", http.StatusBadRequest},
+		{"已经被删掉了", "卷/临时.mp4", http.StatusNotFound},
+	} {
+		resp, _ := post(t, ts, c, "/video/delete", url.Values{"rel": {c1.rel}})
+		if resp.StatusCode != c1.want {
+			t.Errorf("%s: 删除 %q = %d, 期望 %d", c1.name, c1.rel, resp.StatusCode, c1.want)
+		}
+	}
+}
+
+// TestWriteWhileStreaming 确认正在被媒体流读着的文件也能改名 / 删除。
+// Go 的 os.Open 在 Windows 上不共享删除,从前"一边播一边改名 / 删除"必定失败,
+// 页面上就表现为点了没反应;媒体流改用 openShared 打开后不该再被自己的流挡住。
+// (流故意不读完:服务端的读句柄就一直是开着的,正是用户"先看后改名"的情形。)
+func TestWriteWhileStreaming(t *testing.T) {
+	ts, root := tcServer(t, "", map[string]string{"Data/home/video/在播.mp4": strings.Repeat("v", 64<<20)}, nil)
+	c := noRedirect()
+	dir := filepath.Join(root, "Data", "home", "video")
+
+	live, err := http.Get(ts.URL + "/media/video/" + url.PathEscape("在播.mp4"))
+	if err != nil {
+		t.Fatalf("起流失败: %v", err)
+	}
+	defer live.Body.Close()
+	if live.StatusCode != http.StatusOK {
+		t.Fatalf("起流 = %d", live.StatusCode)
+	}
+
+	resp, _ := post(t, ts, c, "/video/rename", url.Values{"rel": {"在播.mp4"}, "name": {"改名了.mp4"}})
+	if msg := flash(t, resp, "err"); msg != "" {
+		t.Fatalf("流还开着就改名: %q, 期望成功", msg)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "改名了.mp4")); err != nil {
+		t.Errorf("改名后磁盘上没有新名字: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "在播.mp4")); !os.IsNotExist(err) {
+		t.Errorf("改名后旧名字还在: %v", err)
+	}
+
+	resp, _ = post(t, ts, c, "/video/delete", url.Values{"rel": {"改名了.mp4"}})
+	if msg := flash(t, resp, "err"); msg != "" {
+		t.Fatalf("流还开着就删除: %q, 期望成功", msg)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "改名了.mp4")); !os.IsNotExist(err) {
+		t.Errorf("删除后文件还在: %v", err)
+	}
+}
+
 // TestWriteDisabled 确认 disable_write 时接口 403 且页面上没有表单。
 func TestWriteDisabled(t *testing.T) {
 	ts := newServerWith(t, `,"disable_write":true`)
@@ -215,8 +383,14 @@ func TestWriteDisabled(t *testing.T) {
 	if resp, _ := post(t, ts, c, "/video/rename", url.Values{"rel": {"影片.mp4"}, "name": {"改.mp4"}}); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("关掉写操作后重命名 = %d, 期望 403", resp.StatusCode)
 	}
+	if resp, _ := post(t, ts, c, "/video/delete", url.Values{"rel": {"影片.mp4"}}); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("关掉写操作后删除 = %d, 期望 403", resp.StatusCode)
+	}
+	if resp, _ := post(t, ts, c, "/video/mkdir", url.Values{"dir": {"新目录"}}); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("关掉写操作后新建文件夹 = %d, 期望 403", resp.StatusCode)
+	}
 	_, body := get(t, ts, c, "/video")
-	for _, want := range []string{"upform", "ops", "上传到当前文件夹"} {
+	for _, want := range []string{"upform", "ops", "上传到当前文件夹", "新建文件夹"} {
 		if strings.Contains(body, want) {
 			t.Errorf("关掉写操作后页面里还有 %q", want)
 		}
@@ -230,6 +404,12 @@ func TestPrivacyWriteNeedsSession(t *testing.T) {
 
 	if resp, _ := uploadPost(t, ts, c, "/privacy/novels/upload", "", map[string]string{"新篇.txt": "x"}); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("未登录上传隐私站 = %d, 期望 403", resp.StatusCode)
+	}
+	if resp, _ := post(t, ts, c, "/privacy/novels/delete", url.Values{"rel": {"隐私.txt"}}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("未登录删隐私站的文件 = %d, 期望 403", resp.StatusCode)
+	}
+	if resp, _ := post(t, ts, c, "/privacy/novels/mkdir", url.Values{"dir": {"卷"}}); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("未登录在隐私站新建文件夹 = %d, 期望 403", resp.StatusCode)
 	}
 
 	jar, err := cookiejar.New(nil)
@@ -246,6 +426,27 @@ func TestPrivacyWriteNeedsSession(t *testing.T) {
 	}
 	if _, body := get(t, ts, auth, "/privacy/novels"); !strings.Contains(body, "新篇.txt") {
 		t.Errorf("隐私站列表里没有上传的文件: %.200s", body)
+	}
+	// 未登录那次删没删掉东西:文件还在;登录后删掉就真没了
+	if _, body := get(t, ts, auth, "/privacy/novels"); !strings.Contains(body, "隐私.txt") {
+		t.Errorf("未登录的删除请求动了文件: %.200s", body)
+	}
+	// 登录后新建文件夹落的是隐私资源根,而且马上能当上传目标
+	if resp, _ := post(t, ts, auth, "/privacy/novels/mkdir", url.Values{"dir": {"卷"}}); flash(t, resp, "err") != "" {
+		t.Fatalf("登录后在隐私站新建文件夹 = %q", flash(t, resp, "err"))
+	}
+	if _, body := get(t, ts, auth, "/privacy/novels?dir="+url.QueryEscape("卷")); !strings.Contains(body, `<option value="卷" selected>卷</option>`) {
+		t.Errorf("隐私站新建的文件夹没成为上传目标: %.300s", body)
+	}
+	if _, body := get(t, ts, c, "/novels?dir="+url.QueryEscape("卷")); strings.Contains(body, `<option value="卷"`) {
+		t.Errorf("隐私站新建的文件夹跑到了主站")
+	}
+	resp, _ = post(t, ts, auth, "/privacy/novels/delete", url.Values{"rel": {"隐私.txt"}})
+	if resp.StatusCode != http.StatusSeeOther || flash(t, resp, "err") != "" {
+		t.Fatalf("登录后删除 = %d %q", resp.StatusCode, flash(t, resp, "err"))
+	}
+	if _, body := get(t, ts, auth, "/privacy/novels"); strings.Contains(body, "隐私.txt") {
+		t.Errorf("隐私站删除后列表里还有这个文件: %.200s", body)
 	}
 	// 主站看不到隐私站的文件
 	if _, body := get(t, ts, c, "/novels"); strings.Contains(body, "新篇.txt") {

@@ -4,50 +4,56 @@
   "privacy_pass": "privatepage987546",
   "session_ttl": 43200,
   "scan_cache_ttl": 30,
-  "home_root": "Data/home",
-  "privacy_root": "Data/privacy",
+  "home_root": ["Data/home", "D:/Res"],
+  "privacy_root": ["Data/privacy", "D:/privacy"],
   "modules": [
     {
       "kind": "video",
       "dir": "video",
       "label": "视频",
       "desc": "mp4 / mkv / rmvb 等,支持拖动进度、倍速、画中画",
-      "exts": ["mp4", "webm", "ogv", "ogg", "mov", "m4v", "mkv", "avi", "flv", "wmv", "ts", "mpeg", "mpg", "3gp", "rmvb", "f4v", "kux", "qmv"]
+      "exts": ["mp4", "webm", "ogv", "ogg", "mov", "m4v", "mkv", "avi", "flv", "wmv", "ts", "mpeg", "mpg", "3gp", "rmvb", "f4v", "kux", "qmv"],
+      "page_size": 25
     },
     {
       "kind": "audio",
       "dir": "audio",
       "label": "音频",
       "desc": "mp3 / flac / m4a 等在线播放",
-      "exts": ["mp3", "wav", "ogg", "oga", "m4a", "aac", "flac", "opus", "wma", "ape"]
+      "exts": ["mp3", "wav", "ogg", "oga", "m4a", "aac", "flac", "opus", "wma", "ape"],
+      "page_size": 50
     },
     {
       "kind": "image",
       "dir": "image",
       "label": "图片",
       "desc": "图库浏览,点击放大,方向键翻页",
-      "exts": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif"]
+      "exts": ["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif"],
+      "page_size": 50
     },
     {
       "kind": "book",
       "dir": "books",
       "label": "图书",
       "desc": "pdf 直接阅览,epub / txt / docx / csv 转文本阅读",
-      "exts": ["pdf", "epub", "mobi", "azw3", "chm", "doc", "docx", "txt", "md", "csv"]
+      "exts": ["pdf", "epub", "mobi", "azw3", "chm", "doc", "docx", "txt", "md", "csv"],
+      "page_size": 50
     },
     {
       "kind": "novel",
       "dir": "novels",
       "label": "小说",
       "desc": "txt / md 自动分章阅读,字号可调",
-      "exts": ["txt", "md"]
+      "exts": ["txt", "md"],
+      "page_size": 50
     },
     {
       "kind": "app",
       "dir": "soft",
       "label": "应用",
       "desc": "apk / exe / zip 等安装包下载",
-      "exts": ["apk", "apks", "xapk", "ipa", "exe", "msi", "zip", "7z", "rar", "dmg", "deb", "rpm", "iso"]
+      "exts": ["apk", "apks", "xapk", "ipa", "exe", "msi", "zip", "7z", "rar", "dmg", "deb", "rpm", "iso"],
+      "page_size": 50
     }
   ],
 

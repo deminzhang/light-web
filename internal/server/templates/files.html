@@ -10,29 +10,69 @@
 <form class="upform" id="upform" method="post" enctype="multipart/form-data" action="{{.Base}}/{{.Kind}}/upload">
   <select class="dirsel" name="dir" id="updir" title="传到哪个文件夹">
     <option value="">模块根目录</option>
-    {{range .Dirs}}<option value="{{.}}">{{.}}</option>{{end}}
+    {{range .Dirs}}<option value="{{.}}"{{if eq . $.CurDir}} selected{{end}}>{{.}}</option>{{end}}
   </select>
   <input class="fileinput" type="file" name="file" id="upfile" multiple required>
   <button class="btn" type="submit">上传到当前文件夹</button>
 </form>
+{{/* 先建好文件夹再传:新建完这一页的上传目标就是它(见 write.go 的 mkdir) */}}
+<form class="upform mkform" id="mkform" method="post" action="{{.Base}}/{{.Kind}}/mkdir">
+  <input class="dirnew" type="text" name="dir" id="newdir" placeholder="新建子文件夹,可多级(如 合集/第二季)" aria-label="新建子文件夹" autocomplete="off" required>
+  <button class="btn new" type="submit">新建文件夹</button>
+</form>
 <datalist id="movetargets">{{range .Dirs}}<option value="{{.}}"></option>{{end}}</datalist>
 {{end}}
-{{if .Files}}
-<div class="toolbar">
-  <input class="filter" id="filter" type="search" placeholder="筛选名称…" autocomplete="off">
-  {{if .Folders}}<select class="foldersel" id="folder"><option value="">全部文件夹</option>{{range .Folders}}<option value="{{.}}"{{if eq . $.CurDir}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
-  <span class="fcount" id="fcount"></span>
-</div>
+{{/* 筛选在服务端做(列表已分页,只筛当前页没有意义):表单本身就是退路,
+    禁用 JavaScript 时点“筛选”按钮照常工作 */}}
+{{if or .Files .Filtered}}
+<form class="toolbar" id="filterform" method="get" action="{{.Base}}/{{.Kind}}">
+  <input class="filter" id="filter" type="search" name="q" value="{{.Query}}" placeholder="筛选名称…" autocomplete="off">
+  {{if .Folders}}<select class="foldersel" id="folder" name="dir" title="只看某个文件夹"><option value="">全部文件夹</option>{{range .Folders}}<option value="{{.}}"{{if eq . $.CurDir}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
+  <button class="btn" type="submit">筛选</button>
+  {{if .PageInfo}}<span class="fcount">{{.PageInfo}}</span>{{end}}
+</form>
+{{end}}
+{{/* 播放器面板:视频是图墙上的浮层,音频是页首的一条。深链 ?f= 指的文件即使被筛掉
+     (或不在这一页)也照旧起播,所以这里看 PlayerSrc,而不是这一页的文件列表 */}}
+{{if or .Files .PlayerSrc}}
 {{if eq .View "player"}}
 <section class="player" id="player" hidden data-src="{{.PlayerSrc}}" data-title="{{.PlayerTitle}}">
-  {{if .Audio}}<audio id="media" controls preload="metadata"></audio>{{else}}<video id="media" controls playsinline preload="metadata"></video>{{end}}
+  <audio id="media" controls preload="metadata"></audio>
   <div class="pbar"><span class="ptitle" id="ptitle"></span><span class="pstat" id="pstat"></span><a class="popen" id="popen" href="#" target="_blank" rel="noopener">新窗口打开</a></div>
 </section>
-{{if not .Audio}}{{/* 浏览器播不了的视频由服务端转 HLS,这里只需要一个 hls.js 播放器 */}}
+{{end}}
+{{if .Video}}
+{{/* 视频图墙:瓦片上是抽出来的帧图,点击在下面这个浮层里播(浏览器播不了的格式由服务端转 HLS) */}}
+<section class="vplayer" id="player"{{if not .PlayerSrc}} hidden{{end}} data-src="{{.PlayerSrc}}" data-title="{{.PlayerTitle}}">
+  <div class="vbox">
+    <video id="media" controls playsinline preload="metadata"{{if .PlayerSrc}} src="{{.PlayerSrc}}"{{end}}></video>
+    <div class="pbar">
+      <button class="vnav" id="vprev" type="button" aria-label="上一个">‹</button>
+      <button class="vnav" id="vnext" type="button" aria-label="下一个">›</button>
+      <span class="ptitle" id="ptitle">{{.PlayerTitle}}</span>
+      <span class="pstat" id="pstat"></span>
+      <a class="popen" id="popen" href="{{if .PlayerSrc}}{{.PlayerSrc}}{{else}}#{{end}}" target="_blank" rel="noopener">原文件</a>
+    </div>
+    <button class="vclose" id="vpclose" type="button" aria-label="关闭">✕</button>
+  </div>
+</section>
 <script src="{{.Base}}/static/hls.min.js"></script>
 {{end}}
 {{end}}
+{{if .Files}}
 {{if eq .View "grid"}}
+{{if .Video}}
+<div class="grid vgrid" id="grid">
+  {{range .Files}}<figure class="thumb vthumb" data-name="{{.Rel}}" data-dir="{{.Dir}}" data-url="{{.URL}}" data-play="1">
+    <a class="vlink" href="{{.Href}}" target="_blank" rel="noopener">
+      <img src="{{.Poster}}" alt="{{.Name}}" loading="lazy">
+      <span class="vplay" aria-hidden="true">▶</span>
+    </a>
+    <figcaption><span class="fname">{{.Name}}</span>{{template "ops" .}}</figcaption>
+  </figure>
+  {{end}}
+</div>
+{{else}}
 <div class="grid" id="grid">
   {{range .Files}}<figure class="thumb" data-name="{{.Rel}}" data-dir="{{.Dir}}" data-url="{{.URL}}">
     <img src="{{.URL}}" alt="{{.Name}}" loading="lazy">
@@ -47,6 +87,7 @@
   <img class="lbimg" id="lbimg" alt="">
   <div class="lbbar"><span id="lbtitle"></span><span id="lbcount"></span><a id="lbopen" href="#" target="_blank" rel="noopener">原图</a></div>
 </div>
+{{end}}
 {{else}}
 <ul class="list" id="list">
   {{range .Files}}<li class="row" data-name="{{.Rel}}" data-dir="{{.Dir}}" data-url="{{.URL}}"{{if .Play}} data-play="1"{{end}}>
@@ -58,7 +99,21 @@
   {{end}}
 </ul>
 {{end}}
-<div class="none" id="none" hidden>没有匹配的项</div>
+{{/* 分页:一页只渲染 page_size 个文件,翻页走普通链接(禁用 JavaScript 也能用),
+     “跳转”表单在页数很多时比一串页码更好用 */}}
+{{if gt .Pages 1}}
+<nav class="pager" aria-label="分页">
+  {{if .PrevHref}}<a class="pgbtn" href="{{.PrevHref}}" rel="prev">‹ 上一页</a>{{else}}<span class="pgbtn off">‹ 上一页</span>{{end}}
+  <span class="pgnum">第 {{.Page}} / {{.Pages}} 页</span>
+  {{if .NextHref}}<a class="pgbtn" href="{{.NextHref}}" rel="next">下一页 ›</a>{{else}}<span class="pgbtn off">下一页 ›</span>{{end}}
+  <form class="pgjump" method="get" action="{{.Base}}/{{.Kind}}">
+    {{if .Query}}<input type="hidden" name="q" value="{{.Query}}">{{end}}
+    {{if .CurDir}}<input type="hidden" name="dir" value="{{.CurDir}}">{{end}}
+    <input class="pginput" type="number" name="p" min="1" max="{{.Pages}}" value="{{.Page}}" aria-label="跳到第几页">
+    <button class="btn" type="submit">跳转</button>
+  </form>
+</nav>
+{{end}}
 {{end}}
 </main>
 {{template "foot" .}}

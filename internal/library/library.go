@@ -49,7 +49,7 @@ var (
 // cacheKey 是扫描缓存的键:一个资源根下的一个模块。
 func cacheKey(base string, mod config.Module) string { return base + "\x00" + mod.Kind }
 
-// Invalidate 丢掉某个模块的扫描缓存;上传 / 重命名 / 移动之后调用,
+// Invalidate 丢掉某个模块的扫描缓存;上传 / 重命名 / 移动 / 删除之后调用,
 // 列表页立刻能看到变化,不用等 ScanCacheTTL 过期。
 func Invalidate(base string, mod config.Module) {
 	mu.Lock()
@@ -128,6 +128,40 @@ func walk(base string, mod config.Module) []Entry {
 	return out
 }
 
+// Sort 按目录与文件名自然序排列(合并多个资源根的条目后用)。
+func Sort(entries []Entry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return NaturalLess(entries[i].Dir, entries[j].Dir)
+		}
+		return NaturalLess(entries[i].Name, entries[j].Name)
+	})
+}
+
+// SortNames 按自然序排列一组相对路径(合并多个资源根的目录列表后用)。
+func SortNames(names []string) {
+	sort.Slice(names, func(i, j int) bool { return NaturalLess(names[i], names[j]) })
+}
+
+// Prefix 给一批条目套上资源根的 URL 前缀(附加资源根用),返回新切片:
+// Scan 的缓存里那份不能被就地改掉,前缀只改 Rel 与 Dir。
+func Prefix(entries []Entry, prefix string) []Entry {
+	if prefix == "" {
+		return entries
+	}
+	out := make([]Entry, len(entries))
+	for i, e := range entries {
+		e.Rel = prefix + "/" + e.Rel
+		if e.Dir == "" {
+			e.Dir = prefix
+		} else {
+			e.Dir = prefix + "/" + e.Dir
+		}
+		out[i] = e
+	}
+	return out
+}
+
 func skipDir(name string) bool {
 	return name == "" || name[0] == '.' || name[0] == '$' || skipNames[strings.ToLower(name)]
 }
@@ -177,7 +211,7 @@ func Subdirs(base string) []string {
 		out = append(out, filepath.ToSlash(rel))
 		return nil
 	})
-	sort.Slice(out, func(i, j int) bool { return NaturalLess(out[i], out[j]) })
+	SortNames(out)
 	return out
 }
 

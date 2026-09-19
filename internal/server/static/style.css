@@ -1,6 +1,6 @@
 /* ==========================================================================
    light-web · 深色媒体中心
-   顺序:令牌 → 基础 → 顶栏 → 门户 → 模块页 → 播放器 → 列表 → 图库 → 灯箱
+   顺序:令牌 → 基础 → 顶栏 → 门户 → 模块页 → 分页栏 → 播放器 → 列表 → 图库 → 灯箱
         → 阅读器 → 表格 → 提示 → 登录 → 响应式
    ========================================================================== */
 
@@ -84,8 +84,6 @@ button { font-family: inherit; }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 :focus:not(:focus-visible) { outline: none; }
-
-.hide { display: none !important; }
 
 main {
   display: block;
@@ -291,6 +289,67 @@ main {
   white-space: nowrap;
 }
 
+/* ---------- 分页栏 ---------- */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-5) 0 0;
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+
+.pgbtn {
+  padding: 6px 14px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
+  transition: color var(--t), background var(--t), border-color var(--t);
+}
+
+.pgbtn:hover {
+  color: var(--accent);
+  background: var(--surface-2);
+  border-color: var(--accent);
+}
+
+/* 到头了:同宽占位,避免两侧按钮跳位 */
+.pgbtn.off {
+  color: var(--dim);
+  opacity: .45;
+}
+
+.pgnum {
+  color: var(--dim);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.pgjump {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-left: auto;
+}
+
+.pginput {
+  width: 76px;
+  padding: 6px 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.pginput:hover { border-color: var(--surface-2); }
+.pginput:focus { border-color: var(--accent); }
+
 /* ---------- 播放器面板 ---------- */
 .player {
   margin: 0 0 var(--sp-5);
@@ -435,15 +494,6 @@ main {
 
 .row.playing .name { color: var(--accent); }
 
-.none {
-  margin: var(--sp-4) 0 0;
-  padding: var(--sp-6) var(--sp-4);
-  color: var(--dim);
-  text-align: center;
-  border: 1px dashed var(--border);
-  border-radius: var(--r-md);
-}
-
 /* ---------- 图片网格 ---------- */
 .grid {
   display: grid;
@@ -493,6 +543,129 @@ main {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---------- 视频图墙 ---------- */
+/* 视频模块也是一片平铺格子,只是每格贴的是服务端抽出来的帧图,点击在浮层里播 */
+.vgrid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+
+.vthumb { cursor: pointer; }
+
+.vlink {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  background: #000;
+}
+
+.vthumb img { aspect-ratio: 16 / 9; }
+
+/* 抽不出预览帧的那一格(没装 ffmpeg / 转码关掉 / 解不开):留一块带 ▶ 的空场 */
+.vthumb.noposter img { display: none; }
+
+.vthumb.noposter .vlink {
+  aspect-ratio: 16 / 9;
+  background: repeating-linear-gradient(135deg, #14171d 0 12px, #101318 12px 24px);
+}
+
+.vplay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 30px;
+  line-height: 1;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, .85);
+  opacity: .7;
+  transition: opacity var(--t);
+}
+
+.vthumb:hover .vplay { opacity: 1; }
+
+/* 正在播的那一格 */
+.vthumb.playing { border-color: var(--accent); }
+.vthumb.playing .vplay { opacity: 1; color: var(--accent); }
+
+/* ---------- 视频浮层播放器 ---------- */
+.vplayer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: rgba(8, 10, 14, .9);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+body.vopen { overflow: hidden; }
+
+.vbox {
+  position: relative;
+  width: min(1100px, 100%);
+  padding: var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+}
+
+.vbox video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 70vh;
+  background: #000;
+  border-radius: var(--r-md);
+}
+
+.vnav {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--t), border-color var(--t);
+}
+
+.vnav:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.vclose {
+  position: absolute;
+  top: calc(-1 * var(--sp-4));
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--t), border-color var(--t);
+}
+
+.vclose:hover {
+  color: var(--danger);
+  border-color: var(--danger);
 }
 
 /* ---------- 灯箱 ---------- */
@@ -813,7 +986,7 @@ body.lbopen { overflow: hidden; }
 .notice.ok { color: var(--text); border-left-color: var(--accent); }
 .notice.bad { color: var(--danger); border-left-color: var(--danger); }
 
-/* ---------- 上传 / 重命名 / 移动 ---------- */
+/* ---------- 上传 / 重命名 / 移动 / 删除 ---------- */
 .upform {
   display: flex;
   flex-wrap: wrap;
@@ -837,6 +1010,35 @@ body.lbopen { overflow: hidden; }
 
 .dirsel:hover { border-color: var(--surface-2); }
 .dirsel:focus { border-color: var(--accent); }
+
+/* 新建子文件夹:虚线框表示"这里填新名字",聚焦时跟别的输入框一样亮起来 */
+.dirnew {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-sm);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  transition: border-color var(--t);
+}
+
+.dirnew::placeholder { color: var(--dim); }
+.dirnew:hover { border-color: var(--surface-2); }
+
+.dirnew:focus {
+  border-style: solid;
+  border-color: var(--accent);
+}
+
+/* 新建按钮不做主操作,用描边样式跟"上传"区分开 */
+.btn.new {
+  color: var(--accent);
+  background: transparent;
+  border-color: var(--accent);
+}
 
 .fileinput {
   flex: 1 1 220px;
@@ -928,6 +1130,17 @@ body.lbopen { overflow: hidden; }
 .opinput:focus { border-color: var(--accent); outline: none; }
 .op .btn { padding: 6px 12px; font-size: var(--fs-xs); }
 
+/* 删除:面板最下一行,空心红按钮,离重命名 / 移动远一点 */
+.op.del { justify-content: flex-end; margin-top: var(--sp-1); }
+
+.op .btn.danger {
+  color: var(--danger);
+  background: transparent;
+  border-color: var(--danger);
+}
+
+.op .btn.danger:hover { color: var(--accent-ink); background: var(--danger); filter: none; }
+
 /* 列表行:展开后整行占满,表单在文件名下方 */
 .row { position: relative; flex-wrap: wrap; }
 .row .ops[open] { flex: 1 1 100%; }
@@ -952,14 +1165,19 @@ body.lbopen { overflow: hidden; }
 .pdfview {
   display: block;
   width: 100%;
-  height: calc(100vh - 220px);
-  min-height: 520px;
+  /* 浏览器自带的阅读器按 100% 渲染,一页 A4 是 794×1123:高度按一页的高宽比(1.414)再留点余量,
+     且不低于一整页 —— 否则一页卡在框里,得在框里再滚一道才看得完 */
+  aspect-ratio: 1 / 1.5;
+  min-height: 1123px;
   background: #fff;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
 
 /* ---------- 登录(隐私专区) ---------- */
+/* 密码门是进站前唯一看得见的东西:整页压成纯黑,只剩中间那张卡片 */
+body.page-login { background: #000; }
+
 .loginwrap {
   display: flex;
   flex-direction: column;
@@ -1043,12 +1261,19 @@ body.lbopen { overflow: hidden; }
   .card .cnt { font-size: var(--fs-xl); }
 
   .grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+  .vgrid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 
-  /* 上传条:选择框与文件框各占一行,按钮不挤在边上 */
+  /* 视频浮层:窄屏把边框与留白收掉,画面尽量占满 */
+  .vplayer { padding: var(--sp-2); }
+  .vbox { padding: var(--sp-2); }
+  .vbox video { max-height: 56vh; }
+  .vplayer .pbar { gap: var(--sp-2); }
+  .vclose { top: var(--sp-2); right: var(--sp-2); }
+
+  /* 上传条 / 新建文件夹:选择框、文件名框与按钮各占一行,不挤在边上 */
   .upform .fileinput { flex: 1 1 100%; }
+  .upform .dirnew { flex: 1 1 100%; }
   .upform .btn { flex: 1 1 100%; }
-
-  .pdfview { height: 72vh; min-height: 360px; }
 
   /* 列表行:文件名独占一行,元信息落到下一行 */
   .list .row {

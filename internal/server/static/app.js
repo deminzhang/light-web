@@ -1,5 +1,6 @@
 /* light-web 前端脚本 · 经典脚本,无依赖、无全局污染
-   筛选 / 播放器 / 灯箱 / 阅读器字号 / 目录定位。缺元素即静默跳过。 */
+   筛选表单(自动提交)/ 播放器(音频行 + 视频图墙浮层)/ 灯箱 / 阅读器字号 / 目录定位 /
+   文件操作面板 / 上传。缺元素即静默跳过。 */
 (function () {
   'use strict';
 
@@ -11,39 +12,35 @@
     return Array.prototype.slice.call((root || doc).querySelectorAll(sel));
   }
 
-  /* ---------- 1) 名称 / 文件夹筛选 ---------- */
+  /* ---------- 1) 筛选表单:改完自动提交 ---------- */
 
+  // 筛选搬到服务端做(列表已分页,只筛当前页没有意义):文件夹一改就提交,
+  // 关键词停下打字 350ms 再提交。表单本身是退路,禁用 JavaScript 时照常可用。
   function initFilter() {
-    var filterEl = $('#filter');
-    var folderEl = $('#folder');
-    var listEl = $('#list');
-    var gridEl = $('#grid');
-    var noneEl = $('#none');
-    var countEl = $('#fcount');
-    if (!listEl && !gridEl) return;
+    var form = $('#filterform');
+    if (!form) return;
+
+    var input = $('#filter');
+    var folder = $('#folder');
+    var timer = 0;
+    var DELAY = 350;
 
     function apply() {
-      var q = filterEl ? String(filterEl.value || '').trim().toLowerCase() : '';
-      var folder = folderEl ? String(folderEl.value || '') : '';
-      var items = (listEl ? $$('.row', listEl) : []).concat(gridEl ? $$('.thumb', gridEl) : []);
-      var visible = 0;
-
-      for (var i = 0; i < items.length; i++) {
-        var el = items[i];
-        var name = (el.getAttribute('data-name') || '').toLowerCase();
-        var dir = el.getAttribute('data-dir') || '';
-        var ok = (q === '' || name.indexOf(q) !== -1) && (folder === '' || dir === folder);
-        el.classList.toggle('hide', !ok);
-        if (ok) visible++;
+      if (timer) {
+        window.clearTimeout(timer);
+        timer = 0;
       }
-
-      if (countEl) countEl.textContent = visible + ' / ' + items.length;
-      if (noneEl) noneEl.hidden = visible !== 0;
+      form.submit();
     }
 
-    if (filterEl) filterEl.addEventListener('input', apply);
-    if (folderEl) folderEl.addEventListener('change', apply);
-    apply();
+    if (folder) folder.addEventListener('change', apply);
+    if (input) {
+      input.addEventListener('input', function (e) {
+        if (e && e.isComposing) return; // 输入法组字中,等落字再提交
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(apply, DELAY);
+      });
+    }
   }
 
   /* ---------- 2) 播放器面板 ---------- */
@@ -145,10 +142,17 @@
     var titleEl = $('#ptitle');
     var openEl = $('#popen');
     var listEl = $('#list');
+    var gridEl = $('#grid'); // 视频图墙:点哪一格就播哪一个
+    var current = null;      // 正在播的那一格
 
     initTranscode();
 
-    function rows() { return listEl ? $$('.row', listEl) : []; }
+    // 可播的格子:音频是列表里的一行,视频是图墙上的一格。
+    // 上一个 / 下一个就在这一页的格子之间走(筛选由服务端做,页面上不会藏格子)。
+    function cells() {
+      var out = listEl ? $$('.row[data-play]', listEl) : [];
+      return gridEl ? out.concat($$('.thumb[data-play]', gridEl)) : out;
+    }
 
     function autoplay() {
       if (!media || typeof media.play !== 'function') return;
@@ -158,45 +162,57 @@
       } catch (e) { /* 同上,忽略 */ }
     }
 
-    function mark(row) {
-      var all = rows();
+    function mark(cell) {
+      var all = cells();
       for (var i = 0; i < all.length; i++) all[i].classList.remove('playing');
-      if (row) row.classList.add('playing');
+      current = cell || null;
+      if (cell) cell.classList.add('playing');
+    }
+
+    // 亮出播放面板:视频图墙那份是浮层,顺带锁住背后的页面滚动
+    function reveal() {
+      panel.hidden = false;
+      if (gridEl) doc.body.classList.add('vopen');
     }
 
     // 直连播放:浏览器原生支持的格式走这条
-    function show(src, title, row) {
+    function show(src, title, cell) {
       if (!src) return;
       destroyHls();
-      panel.hidden = false;
+      reveal();
       panel.setAttribute('data-src', src);
       panel.setAttribute('data-title', title);
       if (media && media.getAttribute('src') !== src) media.setAttribute('src', src);
       if (titleEl) titleEl.textContent = title;
       if (openEl) openEl.setAttribute('href', src);
 
-      mark(row);
+      mark(cell);
       status('');
       autoplay();
     }
 
     // 记住在播的是哪个文件:面板与"新窗口打开"都留原文件直链,刷新/分享照旧。
-    function prepare(url, title, row) {
-      panel.hidden = false;
+    function prepare(url, title, cell) {
+      reveal();
       panel.setAttribute('data-src', url);
       panel.setAttribute('data-title', title);
       if (titleEl) titleEl.textContent = title;
       if (openEl) openEl.setAttribute('href', url);
-      mark(row);
+      // 深链渲染时 <video> 上带着原文件地址;这条路径要交给 hls.js 接管,先把原生源撤掉
+      if (media && media.hasAttribute('src')) {
+        media.removeAttribute('src');
+        if (typeof media.load === 'function') media.load();
+      }
+      mark(cell);
     }
 
     // 播放一个文件:能直连的直连;要转码的先轮询接口,转到第一个分片就开播,之后边转边放。
-    function play(url, title, row) {
+    function play(url, title, cell) {
       var info = mediaInfo(url);
       var token = ++tcToken;
-      if (!info || !isTcExt(info.rel)) { show(url, title, row); return; }
+      if (!info || !isTcExt(info.rel)) { show(url, title, cell); return; }
 
-      prepare(url, title, row);
+      prepare(url, title, cell);
       status('转码中…');
 
       var api = siteBase() + '/api/transcode?kind=' + encodeURIComponent(info.kind) +
@@ -217,7 +233,7 @@
           .then(function (d) {
             if (token !== tcToken) return;
             // 服务端说这个格式不用转码(比如配置改过),退回直连
-            if (!d) { show(url, title, row); return; }
+            if (!d) { show(url, title, cell); return; }
             if (d.state === 'disabled' || d.state === 'error' || d.state === 'busy') {
               status(d.error || '转码不可用', true);
               return;
@@ -242,26 +258,84 @@
       poll();
     }
 
+    // 把正在看的文件写进地址栏(?f=),页码与筛选条件都留着:
+    // 刷新 / 分享之后仍旧停在那一页、筛的还是同一批,不会跳回第一页。
     function remember(name) {
       try {
-        history.replaceState(null, '', location.pathname + '?f=' + encodeURIComponent(name));
+        var q = new URLSearchParams(location.search);
+        q.set('f', name);
+        history.replaceState(null, '', location.pathname + '?' + q.toString());
       } catch (e) { /* 特殊协议下不允许改写地址 */ }
     }
 
-    if (listEl) {
-      listEl.addEventListener('click', function (e) {
-        var t = e.target;
-        var row = t && t.closest ? t.closest('.row[data-play]') : null;
-        if (!row || !listEl.contains(row)) return;
-        // 行尾的重命名 / 移动表单不触发播放
-        if (t.closest('.ops') || t.closest('form')) return;
-        // 按住修饰键时保留浏览器默认行为(新标签页打开)
-        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+    function openCell(cell) {
+      var name = cell.getAttribute('data-name') || '';
+      play(cell.getAttribute('data-url') || '', name, cell);
+      remember(name);
+    }
 
+    // 列表行与图墙瓦片的点击都走这里:行尾 / 格角的 ⋯ 面板不触发播放,
+    // 按住修饰键时保留 <a> 的原行为(新标签页打开)。
+    function bindCells(root) {
+      if (!root) return;
+      root.addEventListener('click', function (e) {
+        var t = e.target;
+        var cell = t && t.closest ? t.closest('[data-play]') : null;
+        if (!cell || !root.contains(cell)) return;
+        if (t.closest('.ops') || t.closest('form')) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
         e.preventDefault();
-        var name = row.getAttribute('data-name') || '';
-        play(row.getAttribute('data-url') || '', name, row);
-        remember(name);
+        openCell(cell);
+      });
+    }
+
+    bindCells(listEl);
+    bindCells(gridEl);
+
+    // 浮层上的按钮与键盘:关掉 / 上一个 / 下一个(音频页没有这些元素,静默跳过)
+    var closeBtn = $('#vpclose');
+    var prevBtn = $('#vprev');
+    var nextBtn = $('#vnext');
+
+    function isOpen() { return !panel.hidden; }
+
+    function close() {
+      if (panel.hidden) return;
+      panel.hidden = true;
+      doc.body.classList.remove('vopen');
+      tcToken++; // 正在轮询的转码任务到此为止
+      destroyHls();
+      if (media && typeof media.pause === 'function') media.pause();
+    }
+
+    function step(delta) {
+      var seq = cells();
+      if (!seq.length) return;
+      var i = seq.indexOf(current);
+      if (i < 0) i = 0;
+      openCell(seq[(i + delta + seq.length) % seq.length]);
+    }
+
+    if (closeBtn) closeBtn.addEventListener('click', close);
+    if (prevBtn) prevBtn.addEventListener('click', function () { step(-1); });
+    if (nextBtn) nextBtn.addEventListener('click', function () { step(1); });
+
+    if (gridEl) {
+      // 点浮层的背景(视频之外的暗场)关掉
+      panel.addEventListener('click', function (e) {
+        if (e.target === panel) close();
+      });
+      doc.addEventListener('keydown', function (e) {
+        if (!isOpen()) return;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          step(-1);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          step(1);
+        } else if (e.key === 'Escape') {
+          close();
+        }
       });
     }
 
@@ -271,7 +345,7 @@
 
     var initialTitle = panel.getAttribute('data-title') || '';
     var match = null;
-    var all = rows();
+    var all = cells();
     for (var i = 0; i < all.length; i++) {
       if (all[i].getAttribute('data-url') === initialSrc) { match = all[i]; break; }
     }
@@ -299,32 +373,31 @@
     var nextBtn = $('#lbnext');
     var current = null;
 
-    var all = $$('.thumb', grid);
+    // 图墙上的全部瓦片,也是灯箱里"上一张 / 下一张"的序列
+    //(筛选是服务端做的,这一页剩下的就是要看的那些)。
+    function thumbs() { return $$('.thumb', grid); }
+
+    var all = thumbs();
     for (var i = 0; i < all.length; i++) {
       // 缩略图可聚焦,键盘也能打开
       all[i].setAttribute('tabindex', '0');
       all[i].setAttribute('role', 'button');
     }
 
-    function visibleThumbs() {
-      var thumbs = $$('.thumb', grid);
-      var out = [];
-      for (var i = 0; i < thumbs.length; i++) {
-        if (!thumbs[i].classList.contains('hide')) out.push(thumbs[i]);
-      }
-      return out;
-    }
-
     function labelOf(thumb) {
-      var fig = thumb ? thumb.querySelector('figcaption') : null;
-      if (fig && fig.textContent) return fig.textContent.trim();
-      return thumb ? (thumb.getAttribute('data-name') || '') : '';
+      if (!thumb) return '';
+      // 只取文件名那一格:figcaption 里还有整块 ⋯ 操作面板,它的 重命名 / 移动 /
+      // 删除 是 textContent 的一部分(面板收起也照样算),整块读过来会在灯箱
+      // 底部变成「文件名 ⋯ 重命名 移动 删除」。
+      var name = thumb.querySelector('.fname');
+      if (name && name.textContent) return name.textContent.trim();
+      return thumb.getAttribute('data-name') || '';
     }
 
     function isOpen() { return !box.hidden; }
 
     function show(thumb) {
-      var seq = visibleThumbs();
+      var seq = thumbs();
       if (!seq.length) return;
 
       var i = seq.indexOf(thumb);
@@ -354,7 +427,7 @@
     }
 
     function step(delta) {
-      var seq = visibleThumbs();
+      var seq = thumbs();
       if (!seq.length) return;
       var i = seq.indexOf(current);
       if (i < 0) i = 0;
@@ -398,6 +471,20 @@
         close();
       }
     });
+  }
+
+  /* ---------- 3b) 视频图墙:抽不出预览帧的瓦片 ---------- */
+
+  // 预览帧由服务端抽(见 poster.go):没装 ffmpeg 或解不开的片子那里是 404,
+  // 把那一格换成占位图就行 —— <img> 的 error 不冒泡,只能在捕获阶段听。
+  function initPoster() {
+    var grid = $('#grid');
+    if (!grid) return;
+    grid.addEventListener('error', function (e) {
+      var img = e.target;
+      var cell = img && img.closest ? img.closest('.vthumb') : null;
+      if (cell) cell.classList.add('noposter');
+    }, true);
   }
 
   /* ---------- 4) 阅读器字号 ---------- */
@@ -451,7 +538,7 @@
     }
   }
 
-  /* ---------- 6) 文件操作面板(重命名 / 移动) ---------- */
+  /* ---------- 6) 文件操作面板(重命名 / 移动 / 删除) ---------- */
 
   function initOps() {
     var panels = $$('details.ops');
@@ -481,40 +568,25 @@
     }, true);
   }
 
-  /* ---------- 7) 上传目标跟随当前文件夹 ---------- */
+  /* ---------- 7) 上传 ---------- */
 
+  // 上传目标由服务端按当前文件夹渲染(列表上的文件夹筛选是整页刷新的,
+  // 回到页面时上传目标就是筛出来的那个文件夹),这里只挡一下空提交。
   function initUpload() {
     var form = $('#upform');
-    var upDir = $('#updir');
-    var folder = $('#folder');
-    if (!upDir) return;
+    if (!form) return;
 
-    function sync() {
-      var want = folder ? String(folder.value || '') : '';
-      var has = false;
-      for (var i = 0; i < upDir.options.length; i++) {
-        if (upDir.options[i].value === want) { has = true; break; }
+    form.addEventListener('submit', function (e) {
+      var file = $('#upfile');
+      if (file && file.files && file.files.length === 0) {
+        e.preventDefault();
+        window.alert('先选要上传的文件');
       }
-      upDir.value = has ? want : '';
-    }
-
-    if (folder) folder.addEventListener('change', sync);
-
-    if (form) {
-      form.addEventListener('submit', function (e) {
-        var file = $('#upfile');
-        if (file && file.files && file.files.length === 0) {
-          e.preventDefault();
-          window.alert('先选要上传的文件');
-        }
-      });
-    }
-
-    sync();
+    });
   }
 
   function boot() {
-    var steps = [initFilter, initPlayer, initLightbox, initFont, initToc, initOps, initUpload];
+    var steps = [initFilter, initPlayer, initLightbox, initPoster, initFont, initToc, initOps, initUpload];
     for (var i = 0; i < steps.length; i++) {
       // 单项出错不影响其它功能
       try { steps[i](); } catch (e) { /* 忽略 */ }

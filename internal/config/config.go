@@ -1,11 +1,13 @@
-// Package config 读取 config.json:监听地址、隐私密码、两个资源根目录
-// (Data/home、Data/privacy)以及各模块(URL 里的 kind、资源根下的子目录、扩展名)。
+// Package config 读取 config.json:监听地址、隐私密码、两份资源根目录
+// (Data/home、Data/privacy,各自都可以配多个路径)以及各模块
+// (URL 里的 kind、资源根下的子目录、扩展名)。
 // 配置文件不存在时按内置默认值生成,改完配置重启服务即可生效。
 package config
 
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,24 +18,42 @@ import (
 
 // Module 是一个内容模块:URL 里的 kind、两个资源根下的同名子目录、显示名与收录的扩展名。
 type Module struct {
-	Kind  string   `json:"kind"`  // URL 段,如 video
-	Dir   string   `json:"dir"`   // 资源根下的子目录,如 video
-	Label string   `json:"label"` // 显示名,如 视频
-	Desc  string   `json:"desc"`  // 主页卡片上的一句话说明
-	Exts  []string `json:"exts"`  // 收录的扩展名,带不带点都行
+	Kind     string   `json:"kind"`      // URL 段,如 video
+	Dir      string   `json:"dir"`       // 资源根下的子目录,如 video
+	Label    string   `json:"label"`     // 显示名,如 视频
+	Desc     string   `json:"desc"`      // 主页卡片上的一句话说明
+	Exts     []string `json:"exts"`      // 收录的扩展名,带不带点都行
+	PageSize int      `json:"page_size"` // 列表页每页几个文件;0 或不写按 kind 取默认
 
 	exts map[string]bool
 }
 
 // NewModule 构造一个模块定义并规范化扩展名(带不带点都行),默认配置与测试都用它。
 func NewModule(kind, dir, label, desc string, exts []string) Module {
-	m := Module{Kind: kind, Dir: dir, Label: label, Desc: desc, Exts: exts}
+	m := Module{Kind: kind, Dir: dir, Label: label, Desc: desc, Exts: exts, PageSize: defaultPageSize(kind)}
 	m.build()
 	return m
 }
 
 // HasExt 判断文件名后缀(带点,如 .mp4)是否属于该模块。
 func (m *Module) HasExt(ext string) bool { return m.exts[strings.ToLower(ext)] }
+
+// PageLen 是列表页每页显示多少个文件。视频的瓦片每格都要抽帧、重新取图,给得最少;
+// 其余模块一律 50。配置里的 page_size 优先,想一页看全就写个大数字。
+func (m Module) PageLen() int {
+	if m.PageSize > 0 {
+		return m.PageSize
+	}
+	return defaultPageSize(m.Kind)
+}
+
+// defaultPageSize 是各模块每页文件数的默认值。
+func defaultPageSize(kind string) int {
+	if kind == "video" {
+		return 25
+	}
+	return 50
+}
 
 // Slug 是模块在 URL 里的路径段与媒体路径段,直接复用资源根下的子目录名
 // (video / audio / image / books / novels / soft),这样网址与磁盘目录一一对应。
@@ -50,6 +70,67 @@ type Transcode struct {
 	Args    []string `json:"args"`     // ffmpeg 输出参数(编码器、码率等)
 }
 
+// Roots 是一个资源根列表:配置文件里写一个路径(单个根)或一组路径都行。
+// 第一个是主根,它的相对路径原样对应磁盘;其余每个根在 URL 里带一段前缀,
+// 取它目录的名字(如 D:/Res 下的 video 对应 URL 里的 Res/),多个根因此不会互相盖住同名文件。
+type Roots []string
+
+// UnmarshalJSON 同时接受 "Data/home" 与 ["Data/home","D:/Res"] 两种写法。
+func (r *Roots) UnmarshalJSON(raw []byte) error {
+	var one string
+	if err := json.Unmarshal(raw, &one); err == nil {
+		if one == "" { // null 与 "" 都当作没写,回落到默认根
+			*r = nil
+			return nil
+		}
+		*r = Roots{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(raw, &many); err != nil {
+		return fmt.Errorf("资源根必须是路径字符串或路径数组")
+	}
+	*r = many
+	return nil
+}
+
+// MarshalJSON 单个根写成一个字符串,生成的默认配置与手写的老配置一个样。
+func (r Roots) MarshalJSON() ([]byte, error) {
+	if len(r) == 1 {
+		return json.Marshal(r[0])
+	}
+	return json.Marshal([]string(r))
+}
+
+// RootPath 是一个解析后的资源根:磁盘绝对路径与它在 URL 相对路径里的前缀(主根为空)。
+type RootPath struct {
+	Dir   string // 绝对路径
+	Alias string // 相对路径前缀,如 Res;主根为空,路径原样
+}
+
+// Dirs 取一组资源根的绝对路径。
+func Dirs(roots []RootPath) []string {
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		out = append(out, r.Dir)
+	}
+	return out
+}
+
+// Describe 把一组资源根拼成一行;附加根带上它的 URL 前缀,日志与页面上都能看清
+// 磁盘目录与网址的对应关系。
+func Describe(roots []RootPath) string {
+	out := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if r.Alias == "" {
+			out = append(out, r.Dir)
+			continue
+		}
+		out = append(out, r.Dir+" ("+r.Alias+"/)")
+	}
+	return strings.Join(out, "、")
+}
+
 // templateName 是模板配置的文件名:config.json 不存在时照它复制一份。
 // 模板是入库的那份;config.json 属于本机配置,不进库(见 .gitignore)。
 const templateName = "config0.json"
@@ -61,14 +142,14 @@ type Config struct {
 	PrivacyPass  string    `json:"privacy_pass"`
 	SessionTTL   int       `json:"session_ttl"`    // 隐私登录会话有效期(秒)
 	ScanCacheTTL int       `json:"scan_cache_ttl"` // 目录扫描结果缓存(秒)
-	HomeRoot     string    `json:"home_root"`      // 普通资源根
-	PrivacyRoot  string    `json:"privacy_root"`   // 隐私资源根,挂在 /privacy
-	DisableWrite bool      `json:"disable_write"`  // 关掉上传 / 重命名 / 移动,默认开放
+	HomeRoot     Roots     `json:"home_root"`      // 普通资源根:一个路径或一组路径
+	PrivacyRoot  Roots     `json:"privacy_root"`   // 隐私资源根,挂在 /privacy,同样可以多个
+	DisableWrite bool      `json:"disable_write"`  // 关掉上传 / 重命名 / 移动 / 删除,默认开放
 	Modules      []Module  `json:"modules"`
 	Transcode    Transcode `json:"transcode"`
 
-	HomeDir        string        `json:"-"` // HomeRoot 的绝对路径
-	PrivacyDir     string        `json:"-"` // PrivacyRoot 的绝对路径
+	HomeRoots      []RootPath    `json:"-"` // HomeRoot 解析后的绝对路径与 URL 前缀,第一个是主根
+	PrivacyRoots   []RootPath    `json:"-"` // PrivacyRoot 同上
 	Session        time.Duration `json:"-"` // SessionTTL 转换而来
 	ScanTTL        time.Duration `json:"-"` // ScanCacheTTL 转换而来
 	TranscodeCache string        `json:"-"` // Transcode.Cache 的绝对路径
@@ -98,8 +179,8 @@ func Default() *Config {
 		PrivacyPass:  "1414",
 		SessionTTL:   12 * 3600,
 		ScanCacheTTL: 30,
-		HomeRoot:     "Data/home",
-		PrivacyRoot:  "Data/privacy",
+		HomeRoot:     Roots{"Data/home"},
+		PrivacyRoot:  Roots{"Data/privacy"},
 		Modules:      defaultModules(),
 		Transcode:    defaultTranscode(),
 	}
@@ -120,7 +201,7 @@ func defaultTranscode() Transcode {
 
 // defaultModules 是六个模块的默认定义:两个资源根下都用同一套子目录名。
 func defaultModules() []Module {
-	return []Module{
+	out := []Module{
 		{
 			Kind: "video", Dir: "video", Label: "视频",
 			Desc: "mp4 / mkv / rmvb 等,支持拖动进度、倍速、画中画",
@@ -154,6 +235,10 @@ func defaultModules() []Module {
 				"dmg", "deb", "rpm", "iso"},
 		},
 	}
+	for i := range out { // 每页文件数按 kind 定:配置里写了就以配置为准
+		out[i].PageSize = defaultPageSize(out[i].Kind)
+	}
+	return out
 }
 
 // Load 读取配置文件,不存在时先生成一份:同目录下有模板 config0.json 就整份复制过来,
@@ -187,16 +272,27 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// EnsureDirs 建好两个资源根以及各自的模块子目录,首次运行就能直接放文件。
+// EnsureDirs 建好各资源根以及各自的模块子目录,首次运行就能直接放文件。
+// 附加资源根建不出来时只告警不报错:它们可能在没插上的移动硬盘上,
+// 不该因为一块盘不在就挡住整个服务(读取时自然就跳过不存在的目录)。
 func (c *Config) EnsureDirs() error {
-	for _, root := range []string{c.HomeDir, c.PrivacyDir} {
-		if err := os.MkdirAll(root, 0o755); err != nil {
-			return fmt.Errorf("创建资源目录失败 %s: %w", root, err)
-		}
-		for _, m := range c.Modules {
-			if err := os.MkdirAll(filepath.Join(root, m.Dir), 0o755); err != nil {
-				return fmt.Errorf("创建模块目录失败 %s: %w", filepath.Join(root, m.Dir), err)
+	for _, roots := range [][]RootPath{c.HomeRoots, c.PrivacyRoots} {
+		for i, r := range roots {
+			err := os.MkdirAll(r.Dir, 0o755)
+			if err == nil {
+				for _, m := range c.Modules {
+					if err = os.MkdirAll(filepath.Join(r.Dir, m.Dir), 0o755); err != nil {
+						break
+					}
+				}
 			}
+			if err == nil {
+				continue
+			}
+			if i == 0 {
+				return fmt.Errorf("创建资源目录失败 %s: %w", r.Dir, err)
+			}
+			log.Printf("附加资源根 %s 暂时用不了,本次跳过: %v", r.Dir, err)
 		}
 	}
 	return nil
@@ -223,17 +319,18 @@ func (c *Config) prepare() error {
 	c.ScanTTL = time.Duration(c.ScanCacheTTL) * time.Second
 
 	base := filepath.Dir(c.SourcePath)
-	if c.HomeRoot == "" {
-		c.HomeRoot = Default().HomeRoot
+	home, err := prepareRoots(base, c.HomeRoot, Default().HomeRoot)
+	if err != nil {
+		return fmt.Errorf("home_root: %w", err)
 	}
-	if c.PrivacyRoot == "" {
-		c.PrivacyRoot = Default().PrivacyRoot
+	privacy, err := prepareRoots(base, c.PrivacyRoot, Default().PrivacyRoot)
+	if err != nil {
+		return fmt.Errorf("privacy_root: %w", err)
 	}
-	c.HomeDir = resolve(base, c.HomeRoot)
-	c.PrivacyDir = resolve(base, c.PrivacyRoot)
-	if c.HomeDir == c.PrivacyDir {
-		return fmt.Errorf("home_root 与 privacy_root 不能相同: %s", c.HomeDir)
+	if err := separateRoots(home, privacy); err != nil {
+		return err
 	}
+	c.HomeRoots, c.PrivacyRoots = home, privacy
 
 	modules, err := mergeModules(c.Modules)
 	if err != nil {
@@ -241,6 +338,86 @@ func (c *Config) prepare() error {
 	}
 	c.Modules = modules
 	return c.prepareTranscode(base)
+}
+
+// prepareRoots 把配置里的资源根解析成绝对路径:第一个是主根(URL 里不带前缀),
+// 其余的按目录名各取一段前缀(名字重复或不可用时退回 rootN)。
+func prepareRoots(base string, raw, def Roots) ([]RootPath, error) {
+	if len(raw) == 0 {
+		raw = def
+	}
+	out := make([]RootPath, 0, len(raw))
+	used := map[string]bool{}
+	for i, p := range raw {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return nil, fmt.Errorf("第 %d 个资源根是空路径", i+1)
+		}
+		dir := resolve(base, p)
+		for _, prev := range out {
+			if sameOrNested(dir, prev.Dir) {
+				return nil, fmt.Errorf("资源根重复或互相嵌套: %s 与 %s", prev.Dir, dir)
+			}
+		}
+		rp := RootPath{Dir: dir}
+		if i > 0 {
+			rp.Alias = aliasFor(dir, used)
+		}
+		out = append(out, rp)
+	}
+	return out, nil
+}
+
+// aliasFor 给附加资源根取一段 URL 前缀:用目录名,不可用或重名时退回 rootN / 加序号。
+func aliasFor(dir string, used map[string]bool) string {
+	name := filepath.Base(filepath.Clean(dir))
+	if !usableAlias(name) {
+		name = "root"
+	}
+	alias := name
+	for n := 2; used[alias]; n++ {
+		alias = fmt.Sprintf("%s-%d", name, n)
+	}
+	used[alias] = true
+	return alias
+}
+
+// usableAlias 判断目录名能不能当 URL 前缀:单个路径段、不是隐藏名、不含 Windows 非法字符。
+// 允许中文等非 ASCII 字符(URL 里会逐段转义)。
+func usableAlias(name string) bool {
+	if name == "" || name == "." || name == ".." || name[0] == '.' || name[0] == '$' {
+		return false
+	}
+	return !strings.ContainsAny(name, `/\:*?"<>|`) && !strings.ContainsRune(name, 0)
+}
+
+// sameOrNested 判断两个目录是否相同或一个在另一个里面:资源根重叠会让同一批文件出现两次,
+// 也会让隐私根从主站漏出去。
+func sameOrNested(a, b string) bool {
+	rel, err := filepath.Rel(a, b)
+	if err != nil { // 不同盘符时 Rel 会报错,那自然不重叠
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// separateRoots 确认隐私根与普通根互不重叠。
+func separateRoots(home, privacy []RootPath) error {
+	for _, h := range home {
+		for _, p := range privacy {
+			if sameOrNested(h.Dir, p.Dir) || sameOrNested(p.Dir, h.Dir) {
+				return fmt.Errorf("home_root 与 privacy_root 不能相同或互相包含: %s 与 %s", h.Dir, p.Dir)
+			}
+		}
+	}
+	return nil
+}
+
+// allRoots 是两份资源根合在一起(普通在前),校验与日志里用。
+func (c *Config) allRoots() []RootPath {
+	out := make([]RootPath, 0, len(c.HomeRoots)+len(c.PrivacyRoots))
+	out = append(out, c.HomeRoots...)
+	return append(out, c.PrivacyRoots...)
 }
 
 // prepareTranscode 补齐转码段里的空值,并把缓存目录解析成绝对路径。
@@ -264,8 +441,10 @@ func (c *Config) prepareTranscode(base string) error {
 		t.Args = def.Args
 	}
 	c.TranscodeCache = resolve(base, t.Cache)
-	if c.TranscodeCache == c.HomeDir || c.TranscodeCache == c.PrivacyDir {
-		return fmt.Errorf("transcode.cache 不能与资源根相同: %s", c.TranscodeCache)
+	for _, r := range c.allRoots() {
+		if c.TranscodeCache == r.Dir {
+			return fmt.Errorf("transcode.cache 不能与资源根相同: %s", c.TranscodeCache)
+		}
 	}
 	return nil
 }
@@ -330,6 +509,12 @@ func mergeModules(raw []Module) ([]Module, error) {
 				return nil, fmt.Errorf("模块 %s 缺少 exts", m.Kind)
 			}
 			m.Exts = append([]string(nil), base.Exts...)
+		}
+		if m.PageSize < 0 {
+			return nil, fmt.Errorf("模块 %s 的 page_size 不能为负数: %d", m.Kind, m.PageSize)
+		}
+		if m.PageSize == 0 && base != nil { // 没写就跟默认模块一样,视频 25、其余 50
+			m.PageSize = base.PageSize
 		}
 		m.build()
 		if len(m.exts) == 0 {

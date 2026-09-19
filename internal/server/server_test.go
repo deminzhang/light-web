@@ -26,6 +26,13 @@ func newTestServer(t *testing.T) *httptest.Server {
 // newServerWith 同 newTestServer,额外把 extra 拼进 config.json(用于关掉写操作这类变体)。
 func newServerWith(t *testing.T, extra string) *httptest.Server {
 	t.Helper()
+	ts, _ := newServerRoot(t, extra)
+	return ts
+}
+
+// newServerRoot 同 newServerWith,但把资源根也交出来:有些测试要直接看磁盘上多了什么。
+func newServerRoot(t *testing.T, extra string) (*httptest.Server, string) {
+	t.Helper()
 	root := t.TempDir()
 	cfgPath := filepath.Join(root, "config.json")
 	body := `{"host":"127.0.0.1","port":8080,"privacy_pass":"` + privacyPass + `","scan_cache_ttl":0` + extra + `}`
@@ -67,7 +74,7 @@ func newServerWith(t *testing.T, extra string) *httptest.Server {
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return ts
+	return ts, root
 }
 
 // get 发一个带 Accept: text/html 的 GET(模拟浏览器导航),返回响应与响应体文本。
@@ -234,6 +241,21 @@ func TestPrivacyGate(t *testing.T) {
 		resp, _ := getMedia(t, ts, c, path)
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("未登录取 %s = %d, 期望 403", path, resp.StatusCode)
+		}
+	}
+
+	// 登录页的样式脚本不进密码门:挡了的话登录页就是一张没有样式的白页
+	for _, path := range []string{"/privacy/static/style.css", "/privacy/static/app.js"} {
+		resp, body := get(t, ts, c, path)
+		if resp.StatusCode != http.StatusOK || len(body) == 0 {
+			t.Errorf("未登录取 %s = %d, %d 字节, 期望 200", path, resp.StatusCode, len(body))
+		}
+	}
+	// 静态资源放行不等于整站放行:越界的静态路径照旧读不到东西
+	for _, path := range []string{"/privacy/static/%2e%2e/config.json", "/privacy/static/..%2ftemplates%2flogin.html"} {
+		resp, body := get(t, ts, c, path)
+		if resp.StatusCode == http.StatusOK || strings.Contains(body, "privacy_pass") {
+			t.Errorf("未登录取 %s = %d, 泄露了静态目录以外的内容", path, resp.StatusCode)
 		}
 	}
 

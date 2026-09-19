@@ -34,6 +34,10 @@ go.work.sum
 /light-web
 /light-web.exe
 
+
+/tc
+/tc-privacy
+
 # 本机配置:模板是入库的 config0.json,config.json 由它复制而来
 /config.json
 

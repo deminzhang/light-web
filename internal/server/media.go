@@ -4,12 +4,10 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/deminzhang/light-web/internal/config"
-	"github.com/deminzhang/light-web/internal/library"
 )
 
 // mediaTypes 覆盖 mime 库里没有或不准的扩展名(安装包、电子书、冷门视频音频)。
@@ -61,14 +59,15 @@ func contentType(name string) string {
 }
 
 // media 提供模块目录下的文件:http.ServeContent 负责 Range / 条件请求,播放器才能拖进度。
+// 文件用 openShared 打开:Windows 上正在播放的流不会挡住改名 / 删除(见 share_windows.go)。
 func (s *site) media(m config.Module) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		full, ok := library.Resolve(filepath.Join(s.root, m.Dir), r.PathValue("rel"))
+		full, ok := s.pathIn(m, r.PathValue("rel"))
 		if !ok {
 			http.Error(w, "400 路径不合法", http.StatusBadRequest)
 			return
 		}
-		f, err := os.Open(full)
+		f, err := openShared(full)
 		if err != nil {
 			http.NotFound(w, r)
 			return

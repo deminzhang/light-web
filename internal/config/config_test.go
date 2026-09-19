@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,12 @@ import (
 // write 在临时目录里放一份 config.json,返回它的路径。
 func write(t *testing.T, body string) string {
 	t.Helper()
-	dir := t.TempDir()
+	return writeIn(t, t.TempDir(), body)
+}
+
+// writeIn 把 config.json 放进指定目录:资源根写相对路径时要相对配置所在目录解析。
+func writeIn(t *testing.T, dir, body string) string {
+	t.Helper()
 	path := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatalf("写配置失败: %v", err)
@@ -44,12 +50,16 @@ func TestLoadGeneratesDefault(t *testing.T) {
 	if len(cfg.Modules) != 6 {
 		t.Fatalf("默认模块数 = %d, 期望 6", len(cfg.Modules))
 	}
-	// 相对路径要相对配置文件所在目录解析。
-	if want := filepath.Join(dir, "Data", "home"); cfg.HomeDir != want {
-		t.Errorf("HomeDir = %q, 期望 %q", cfg.HomeDir, want)
+	// 相对路径要相对配置文件所在目录解析;单个路径写的根就是主根,URL 里不带前缀。
+	if want := filepath.Join(dir, "Data", "home"); len(cfg.HomeRoots) != 1 || cfg.HomeRoots[0].Dir != want || cfg.HomeRoots[0].Alias != "" {
+		t.Errorf("HomeRoots = %+v, 期望单个主根 %q", cfg.HomeRoots, want)
 	}
-	if want := filepath.Join(dir, "Data", "privacy"); cfg.PrivacyDir != want {
-		t.Errorf("PrivacyDir = %q, 期望 %q", cfg.PrivacyDir, want)
+	if want := filepath.Join(dir, "Data", "privacy"); len(cfg.PrivacyRoots) != 1 || cfg.PrivacyRoots[0].Dir != want {
+		t.Errorf("PrivacyRoots = %+v, 期望单个根 %q", cfg.PrivacyRoots, want)
+	}
+	// 只有一个根时,生成的配置仍旧写成一个字符串,跟手写的老配置一样
+	if !strings.Contains(string(onDisk), `"home_root": "Data/home"`) {
+		t.Errorf("默认配置里 home_root 应当写成一个字符串: %.200s", onDisk)
 	}
 }
 
@@ -127,6 +137,50 @@ func TestLoadPartialModule(t *testing.T) {
 	}
 }
 
+// TestModulePageSize 每页文件数:视频默认 25、其余 50,配置里写了以配置为准,负数在启动前就报错。
+func TestModulePageSize(t *testing.T) {
+	cfg, err := Load(write(t, `{}`))
+	if err != nil {
+		t.Fatalf("Load() 出错: %v", err)
+	}
+	for kind, want := range map[string]int{"video": 25, "audio": 50, "image": 50, "book": 50, "novel": 50, "app": 50} {
+		m, ok := cfg.Module(kind)
+		if !ok {
+			t.Fatalf("缺少模块 %s: %#v", kind, cfg.Modules)
+		}
+		if m.PageLen() != want {
+			t.Errorf("%s 每页 = %d, 期望 %d", kind, m.PageLen(), want)
+		}
+	}
+	// 首次运行落盘的默认配置里也要写着每页大小,免得手改配置时看不出这个字段
+	defPath := filepath.Join(t.TempDir(), "config.json")
+	if _, err := Load(defPath); err != nil {
+		t.Fatalf("生成默认配置失败: %v", err)
+	}
+	onDisk, err := os.ReadFile(defPath)
+	if err != nil {
+		t.Fatalf("读默认配置失败: %v", err)
+	}
+	if !strings.Contains(string(onDisk), `"page_size": 25`) {
+		t.Errorf("默认配置里缺 page_size: %.300s", onDisk)
+	}
+
+	// 写了就以配置为准;只写 kind 的模块按 kind 取默认
+	cfg, err = Load(write(t, `{"modules":[{"kind":"image","page_size":7},{"kind":"video"}]}`))
+	if err != nil {
+		t.Fatalf("Load() 出错: %v", err)
+	}
+	for kind, want := range map[string]int{"image": 7, "video": 25} {
+		if m, ok := cfg.Module(kind); !ok || m.PageLen() != want {
+			t.Errorf("%s 每页 = %d, 期望 %d", kind, m.PageLen(), want)
+		}
+	}
+
+	if _, err := Load(write(t, `{"modules":[{"kind":"image","page_size":-1}]}`)); err == nil {
+		t.Errorf("page_size 为负数应当报错")
+	}
+}
+
 // TestLoadKeepsExplicitModule 显式写全的模块原样生效。
 func TestLoadKeepsExplicitModule(t *testing.T) {
 	path := write(t, `{"modules":[{"kind":"comic","dir":"comics","label":"漫画","desc":"自定","exts":[".CBZ","cbr"]}]}`)
@@ -162,6 +216,10 @@ func TestLoadRejectsBadConfig(t *testing.T) {
 		"占用保留路径":      `{"modules":[{"kind":"video","dir":"media"}]}`,
 		"未知 kind 缺目录": `{"modules":[{"kind":"comic"}]}`,
 		"根目录相同":       `{"home_root":"Data","privacy_root":"Data"}`,
+		"根互相嵌套":       `{"home_root":"Data","privacy_root":"Data/privacy"}`,
+		"同一站点根重复":     `{"home_root":["Data/home","Data/home"]}`,
+		"资源根是空路径":     `{"home_root":["Data/home","  "]}`,
+		"资源根类型不对":     `{"home_root":123}`,
 		"不是 JSON":     `{`,
 	}
 	for name, body := range cases {
@@ -171,7 +229,7 @@ func TestLoadRejectsBadConfig(t *testing.T) {
 	}
 }
 
-// TestEnsureDirs 启动时应当把两个资源根和各自的模块目录都建好。
+// TestEnsureDirs 启动时应当把各资源根和各自的模块目录都建好。
 func TestEnsureDirs(t *testing.T) {
 	dir := t.TempDir()
 	cfg, err := Load(filepath.Join(dir, "config.json"))
@@ -181,13 +239,90 @@ func TestEnsureDirs(t *testing.T) {
 	if err := cfg.EnsureDirs(); err != nil {
 		t.Fatalf("EnsureDirs() 出错: %v", err)
 	}
-	for _, root := range []string{cfg.HomeDir, cfg.PrivacyDir} {
+	for _, root := range append(cfg.HomeRoots, cfg.PrivacyRoots...) {
 		for _, m := range cfg.Modules {
-			p := filepath.Join(root, m.Dir)
+			p := filepath.Join(root.Dir, m.Dir)
 			st, err := os.Stat(p)
 			if err != nil || !st.IsDir() {
 				t.Errorf("模块目录不存在: %s", p)
 			}
+		}
+	}
+}
+
+// configJSON 拼一份配置:home_root 用数组写法,用来验多个资源根。
+func configJSON(t *testing.T, home ...string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"port": 8080, "privacy_pass": "x", "home_root": home})
+	if err != nil {
+		t.Fatalf("拼配置失败: %v", err)
+	}
+	return string(body)
+}
+
+// TestLoadMultipleRoots 多个资源根:第一个是主根(不带 URL 前缀),
+// 之后的按目录名各取一段前缀,前面的根不会被后面的盖住。
+func TestLoadMultipleRoots(t *testing.T) {
+	dir := t.TempDir()
+	extra := filepath.Join(dir, "Res")
+	if err := os.MkdirAll(extra, 0o755); err != nil {
+		t.Fatalf("建附加根失败: %v", err)
+	}
+	cfg, err := Load(writeIn(t, dir, configJSON(t, "Data/home", extra)))
+	if err != nil {
+		t.Fatalf("Load() 出错: %v", err)
+	}
+	want := []RootPath{
+		{Dir: filepath.Join(dir, "Data", "home")},
+		{Dir: extra, Alias: "Res"},
+	}
+	if len(cfg.HomeRoots) != len(want) {
+		t.Fatalf("HomeRoots = %+v, 期望 %d 个根", cfg.HomeRoots, len(want))
+	}
+	for i := range want {
+		if cfg.HomeRoots[i] != want[i] {
+			t.Errorf("HomeRoots[%d] = %+v, 期望 %+v", i, cfg.HomeRoots[i], want[i])
+		}
+	}
+	// 隐私根没写时按默认值补一个
+	if len(cfg.PrivacyRoots) != 1 || cfg.PrivacyRoots[0].Alias != "" {
+		t.Errorf("PrivacyRoots = %+v, 期望一个不带前缀的默认根", cfg.PrivacyRoots)
+	}
+
+	// 启动时附加根的模块子目录也要建好
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs() 出错: %v", err)
+	}
+	if st, err := os.Stat(filepath.Join(extra, "video")); err != nil || !st.IsDir() {
+		t.Errorf("附加根的模块目录没建好: %v", err)
+	}
+}
+
+// TestRootAliasCollision 同名目录各取一个不重名的前缀,不可用的目录名退回 root。
+func TestRootAliasCollision(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a", "Res"), filepath.Join(dir, "b", "Res")
+	hidden := filepath.Join(dir, ".hidden")
+	for _, p := range []string{a, b, hidden} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatalf("建目录失败: %v", err)
+		}
+	}
+	cfg, err := Load(writeIn(t, dir, configJSON(t, "Data/home", a, b, hidden)))
+	if err != nil {
+		t.Fatalf("Load() 出错: %v", err)
+	}
+	got := make([]string, 0, len(cfg.HomeRoots))
+	for _, r := range cfg.HomeRoots {
+		got = append(got, r.Alias)
+	}
+	want := []string{"", "Res", "Res-2", "root"}
+	if len(got) != len(want) {
+		t.Fatalf("前缀 = %v, 期望 %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("前缀[%d] = %q, 期望 %q(全部:%v)", i, got[i], want[i], got)
 		}
 	}
 }

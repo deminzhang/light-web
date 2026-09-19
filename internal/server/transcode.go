@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,7 +24,6 @@ import (
 	"sync"
 
 	"github.com/deminzhang/light-web/internal/config"
-	"github.com/deminzhang/light-web/internal/library"
 )
 
 // 转码任务的对外状态。
@@ -84,12 +84,44 @@ type transcoder struct {
 
 	mu   sync.Mutex
 	jobs map[string]*tcJob
+
+	// 预览帧(见 poster.go)与 kux 分片(见 kux.go)各有一把小闸门:
+	// 同一个文件的并发请求只抽一次帧 / 只切一次分片,后来的等它出结果。抽帧另有并发上限
+	pJobs keylock
+	kJobs keylock
+	pSem  chan struct{}
+}
+
+// keylock 是"同一个 key 上的活只跑一次"的小闸门:领头的做,其余的等在通道上。
+type keylock struct {
+	mu   sync.Mutex
+	jobs map[string]chan struct{}
+}
+
+// claim 领活:lead 为真时调用者负责做,做完调 release;否则拿到一个等它收尾的通道。
+func (k *keylock) claim(key string) (chan struct{}, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if wait, ok := k.jobs[key]; ok {
+		return wait, false
+	}
+	wait := make(chan struct{})
+	k.jobs[key] = wait
+	return wait, true
+}
+
+func (k *keylock) release(key string, wait chan struct{}) {
+	k.mu.Lock()
+	delete(k.jobs, key)
+	k.mu.Unlock()
+	close(wait)
 }
 
 // tcJob 是一次转码任务:进程与进度只在内存里活着,产物在磁盘上。
 type tcJob struct {
 	key     string
 	privacy bool
+	src     string // 源文件绝对路径:改名 / 移动 / 删除前要按它找任务叫停
 	cmd     *exec.Cmd
 	state   string
 	errMsg  string
@@ -101,7 +133,15 @@ type tcJob struct {
 }
 
 func newTranscoder(cfg *config.Config) *transcoder {
-	t := &transcoder{cfg: cfg, extSet: map[string]bool{}, jobs: map[string]*tcJob{}}
+	t := &transcoder{
+		cfg:    cfg,
+		extSet: map[string]bool{},
+		jobs:   map[string]*tcJob{},
+		pJobs:  keylock{jobs: map[string]chan struct{}{}},
+		kJobs:  keylock{jobs: map[string]chan struct{}{}},
+		// 抽帧是一次几秒的小活,但别让几十格图墙同时把 CPU 占满
+		pSem: make(chan struct{}, max(1, cfg.Transcode.MaxJobs)),
+	}
 	for _, e := range transcodeExts(cfg) {
 		t.exts = append(t.exts, e)
 		t.extSet["."+e] = true
@@ -206,6 +246,26 @@ func (t *transcoder) shutdown() {
 	}
 }
 
+// stopSource 叫停正在转某个源文件的任务,返回是否真的叫停过。
+// 写操作(重命名 / 移动 / 删除)要动那个文件:Windows 上被 ffmpeg 打开的文件既改不了名也删不掉,
+// 而且路径一变,按"路径 + 大小 + 修改时间"算出来的产物缓存也就作废了,不如直接收掉。
+// 只杀进程,残留的半成品产物交给 finish 的失败分支清掉。
+func (t *transcoder) stopSource(src string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	stopped := false
+	for _, job := range t.jobs {
+		if job.state != tcRunning || job.cmd.Process == nil || !samePath(job.src, src) {
+			continue
+		}
+		log.Printf("写操作前叫停转码 %s", src)
+		if err := job.cmd.Process.Kill(); err == nil {
+			stopped = true
+		}
+	}
+	return stopped
+}
+
 // running 数一下此刻还在转的任务数。
 func (t *transcoder) running() int {
 	t.mu.Lock()
@@ -234,7 +294,19 @@ func (t *transcoder) start(privacy bool, key, src string) (string, string) {
 		return tcError, "无法创建转码缓存目录:" + err.Error()
 	}
 
-	args := append([]string{"-hide_banner", "-nostdin", "-y", "-i", src}, t.cfg.Transcode.Args...)
+	// kux 容器里的分片各自带 FLV 头,得先切出来再用 concat 列表接成一整段,ffmpeg 才读得下去。
+	// concat 输入报不出总时长(横幅里是 N/A),进度就按分片算好的时长来。
+	total := 0.0
+	input := []string{"-i", src}
+	if isKux(src) {
+		list, dur, err := t.kuxList(privacy, key, src)
+		if err != nil {
+			return tcError, "切分 kux 分片失败:" + err.Error()
+		}
+		input, total = []string{"-f", "concat", "-safe", "0", "-i", list}, dur
+	}
+	args := append([]string{"-hide_banner", "-nostdin", "-y"}, input...)
+	args = append(args, t.cfg.Transcode.Args...)
 	args = append(args, "-f", "hls",
 		"-hls_time", strconv.Itoa(t.cfg.Transcode.HLSTime),
 		"-hls_playlist_type", "event",
@@ -255,7 +327,7 @@ func (t *transcoder) start(privacy bool, key, src string) (string, string) {
 		_ = os.RemoveAll(dir)
 		return tcError, "无法读取 ffmpeg 输出"
 	}
-	job := &tcJob{key: key, privacy: privacy, cmd: cmd, state: tcRunning}
+	job := &tcJob{key: key, privacy: privacy, src: src, cmd: cmd, state: tcRunning, duration: total}
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(dir)
 		return tcError, "启动 ffmpeg 失败:" + err.Error()
@@ -469,7 +541,7 @@ func (s *site) transcodeAPI(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	full, ok := library.Resolve(filepath.Join(s.root, m.Dir), rel)
+	full, ok := s.pathIn(m, rel)
 	if !ok {
 		http.Error(w, "400 路径不合法", http.StatusBadRequest)
 		return
