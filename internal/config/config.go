@@ -272,27 +272,28 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// EnsureDirs 建好各资源根以及各自的模块子目录,首次运行就能直接放文件。
-// 附加资源根建不出来时只告警不报错:它们可能在没插上的移动硬盘上,
-// 不该因为一块盘不在就挡住整个服务(读取时自然就跳过不存在的目录)。
-func (c *Config) EnsureDirs() error {
+// EnsureDirs 尽量建好各资源根以及各自的模块子目录,首次运行就能直接放文件。
+// 某个根建不出来(移动硬盘没插、网络盘断开、路径被文件占住、没有权限)时只记一行
+// 日志、跳过这个根:资源可能在一时接不上的盘上,不该因为一个目录不在就整个服务起不来。
+// 读取时本来就跳过不存在的目录,盘接上以后不用重启也能看到文件。
+func (c *Config) EnsureDirs() {
 	for _, roots := range [][]RootPath{c.HomeRoots, c.PrivacyRoots} {
-		for i, r := range roots {
-			err := os.MkdirAll(r.Dir, 0o755)
-			if err == nil {
-				for _, m := range c.Modules {
-					if err = os.MkdirAll(filepath.Join(r.Dir, m.Dir), 0o755); err != nil {
-						break
-					}
-				}
+		for _, r := range roots {
+			if err := ensureRootDirs(r.Dir, c.Modules); err != nil {
+				log.Printf("资源目录 %s 暂时用不了,本次跳过: %v", r.Dir, err)
 			}
-			if err == nil {
-				continue
-			}
-			if i == 0 {
-				return fmt.Errorf("创建资源目录失败 %s: %w", r.Dir, err)
-			}
-			log.Printf("附加资源根 %s 暂时用不了,本次跳过: %v", r.Dir, err)
+		}
+	}
+}
+
+// ensureRootDirs 建好一个资源根与它下面的各模块子目录,返回建不出来的那一层。
+func ensureRootDirs(dir string, modules []Module) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, m := range modules {
+		if err := os.MkdirAll(filepath.Join(dir, m.Dir), 0o755); err != nil {
+			return fmt.Errorf("%s: %w", filepath.Join(dir, m.Dir), err)
 		}
 	}
 	return nil

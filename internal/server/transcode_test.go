@@ -48,9 +48,7 @@ func tcServer(t *testing.T, extra string, files map[string]string, before func(r
 	if err != nil {
 		t.Fatalf("加载配置失败: %v", err)
 	}
-	if err := cfg.EnsureDirs(); err != nil {
-		t.Fatalf("建资源目录失败: %v", err)
-	}
+	cfg.EnsureDirs()
 	all := map[string]string{
 		"Data/home/video/影片.mp4":    strings.Repeat("v", 4096),
 		"Data/privacy/video/秘密.mp4": strings.Repeat("s", 2048),

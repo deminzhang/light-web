@@ -236,15 +236,44 @@ func TestEnsureDirs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() 出错: %v", err)
 	}
-	if err := cfg.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs() 出错: %v", err)
-	}
+	cfg.EnsureDirs()
 	for _, root := range append(cfg.HomeRoots, cfg.PrivacyRoots...) {
 		for _, m := range cfg.Modules {
 			p := filepath.Join(root.Dir, m.Dir)
 			st, err := os.Stat(p)
 			if err != nil || !st.IsDir() {
 				t.Errorf("模块目录不存在: %s", p)
+			}
+		}
+	}
+}
+
+// TestEnsureDirsSkipsUnusableRoot 建不出来的资源根只跳过、不挡启动:主根也一样。
+// 跳过的根仍留在配置里,盘接上以后读取自然就有文件,不用重启。
+func TestEnsureDirsSkipsUnusableRoot(t *testing.T) {
+	dir := t.TempDir()
+	// 用一个普通文件占住路径:拿它当资源根时 MkdirAll 必然失败,与平台无关,
+	// 相当于移动硬盘没插上、盘符不存在。
+	blocked := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocked, []byte("x"), 0o644); err != nil {
+		t.Fatalf("建占位文件失败: %v", err)
+	}
+	cfg, err := Load(writeIn(t, dir, configJSON(t, blocked, "Data/Res")))
+	if err != nil {
+		t.Fatalf("Load() 出错: %v", err)
+	}
+	cfg.EnsureDirs() // 不该 panic,也不该报错退出
+
+	// 建不出来的主根还在配置里:目录恢复后它仍是主根,网址不会跟着变
+	if len(cfg.HomeRoots) != 2 || cfg.HomeRoots[0].Dir != blocked {
+		t.Fatalf("HomeRoots = %+v, 期望主根仍是 %s", cfg.HomeRoots, blocked)
+	}
+	// 能用的两个根照常建好模块子目录
+	for _, root := range []string{filepath.Join(dir, "Data", "Res"), cfg.PrivacyRoots[0].Dir} {
+		for _, m := range cfg.Modules {
+			p := filepath.Join(root, m.Dir)
+			if st, err := os.Stat(p); err != nil || !st.IsDir() {
+				t.Errorf("可用的资源根没建好: %s", p)
 			}
 		}
 	}
@@ -290,9 +319,7 @@ func TestLoadMultipleRoots(t *testing.T) {
 	}
 
 	// 启动时附加根的模块子目录也要建好
-	if err := cfg.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs() 出错: %v", err)
-	}
+	cfg.EnsureDirs()
 	if st, err := os.Stat(filepath.Join(extra, "video")); err != nil || !st.IsDir() {
 		t.Errorf("附加根的模块目录没建好: %v", err)
 	}

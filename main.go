@@ -33,9 +33,7 @@ func main() {
 			log.Printf("已生成默认配置 %s,改完重启生效", cfg.SourcePath)
 		}
 	}
-	if err := cfg.EnsureDirs(); err != nil {
-		log.Fatalf("资源目录: %v", err)
-	}
+	cfg.EnsureDirs() // 建不出来的资源目录只在日志里提醒,盘接上以后放文件就能看到
 	srv, err := server.New(cfg)
 	if err != nil {
 		log.Fatalf("初始化: %v", err)
